@@ -144,66 +144,30 @@ fn metal_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
 
 test "metal_section energy is gated off when live is zero and unchanged when live is nonzero" {
     let samples: [f32; 27] = [0.0; 27]
-    for i in 0..27 {
-        samples[i] = 0.25+0.65*(0.5+0.5*std.f32.sin(i.to_f32()*0.41+0.3))
+    for i in 0..27 { samples[i] = 0.25+0.65*(0.5+0.5*std.f32.sin(i.to_f32()*0.41+0.3)) }
+    let f = Frame {
+        mini: false, width: 390.0, size: 194.4, cap: 34.0, travel: 92.0, open: 0.8,
+        time: 1.73, voice: 0.62, cancel: 0.0, decode: 0.0, color: 0x759fff,
+        height: 240.0, held: 0.35, effect: 6, elapsed: 2.41
     }
-    let base = Frame {
-        mini: false,
-        width: 390.0,
-        size: 194.4,
-        cap: 34.0,
-        travel: 115.0*0.8,
-        open: 0.8,
-        time: 1.73,
-        voice: 0.62,
-        cancel: 0.0,
-        decode: 0.0,
-        color: 0x759fff,
-        height: 240.0,
-        held: 0.35,
-        effect: 6,
-        elapsed: 2.41
-    }
-    // Off cases: each factor alone suppresses live, so energy must be exactly zero.
-    let off_cases: [(f32,f32,f32); 3] = [(0.0,0.0,0.0),(0.8,1.0,0.0),(0.8,0.0,1.0)]
-    for c in off_cases {
-        let f = Frame {
-            mini: base.mini, width: base.width, size: base.size, cap: base.cap,
-            travel: base.travel, open: c.0, time: base.time, voice: base.voice,
-            cancel: c.2, decode: c.1, color: base.color, height: base.height,
-            held: base.held, effect: base.effect, elapsed: base.elapsed
-        }
-        for effect in [6i32,7,8] {
-            let g = Frame {
-                mini: f.mini, width: f.width, size: f.size, cap: f.cap,
-                travel: f.travel, open: f.open, time: f.time, voice: f.voice,
-                cancel: f.cancel, decode: f.decode, color: f.color, height: f.height,
-                held: f.held, effect, elapsed: f.elapsed
-            }
-            let s = metal_section(g,samples,0.7,0.29,0.4)
-            assert std.f32.to_bits(s.energy) == std.f32.to_bits(0.0)
-        }
-    }
-    // On cases: energy matches the direct echo/attack formula bit-for-bit.
-    let on_cases: [(f32,f32,f32); 3] = [(0.4,0.0,0.0),(0.8,0.0,0.0),(0.8,0.0,0.25)]
-    for c in on_cases {
-        for effect in [6i32,7,8] {
-            let f = Frame {
-                mini: base.mini, width: base.width, size: base.size, cap: base.cap,
-                travel: base.travel, open: c.0, time: base.time, voice: base.voice,
-                cancel: c.2, decode: c.1, color: base.color, height: base.height,
-                held: base.held, effect, elapsed: base.elapsed
-            }
+    let cases: [(f32,f32,f32); 6] = [(0.0,0.0,0.0),(0.8,1.0,0.0),(0.8,0.0,1.0),(0.4,0.0,0.0),(0.8,0.0,0.0),(0.8,0.0,0.25)]
+    for c in cases {
+        f.open = c.0
+        f.decode = c.1
+        f.cancel = c.2
+        for e in [6i32,7,8] {
+            f.effect = e
             let a = 0.7
-            let phase = if effect == 7 { 2.0*a+0.74 } else if effect == 8 { 2.0*a+0.32 } else { a+1.57 }
+            let phase = if e == 7 { 2.0*a+0.74 } else if e == 8 { 2.0*a+0.32 } else { a+1.57 }
             let age = 0.33*(1.0-std.f32.cos(phase))
             let echo = echo_at(samples,age)
             let attack = std.num.max(0.0,echo-echo_at(samples,age+0.075))
             let live = f.open*(1.0-f.decode)*(1.0-f.cancel)
             let expected = live*unit(0.43*f.voice+0.64*echo+0.31*attack)
             let s = metal_section(f,samples,a,0.29,0.4)
-            assert s.energy > 0.0
             assert std.f32.to_bits(s.energy) == std.f32.to_bits(expected)
+            if live == 0.0 { assert std.f32.to_bits(s.energy) == std.f32.to_bits(0.0) }
+            else { assert s.energy > 0.0 }
         }
     }
 }
