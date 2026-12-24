@@ -472,7 +472,8 @@ pub fn bench_glass_finish_art(mut b: std.perf.Bencher) -> u64 {
 }
 
 // material: 0 ruby, 1 metal, 2 glass.
-priv fn bench_material(mut b: std.perf.Bencher, mut f: Frame, material: i32) -> u64 {
+priv fn bench_material(mut b: std.perf.Bencher, initial: Frame, material: i32) -> u64 {
+    let f = initial
     let samples = test_samples()
     let out: [f32; 12000] = [0.0; 12000]
     let acc: u64 = 0
