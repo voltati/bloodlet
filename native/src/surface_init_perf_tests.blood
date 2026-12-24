@@ -1,0 +1,169 @@
+namespace goccia_audio
+
+test "valid_button accepts 128-float and 6900-float surfaces and rejects shorter or invalid ones" {
+    let short: [f32; 127] = [0.0; 127]
+    let compact: [f32; 128] = [0.0; 128]
+    let full: [f32; 6900] = [0.0; 6900]
+    let empty: Vec<f32> = []
+    assert !valid_button(empty)
+    assert !valid_button(short)
+    assert valid_button(compact)
+    assert valid_button(full)
+    compact[MINI] = 1.0
+    full[MINI] = 1.0
+    assert valid_button(compact)
+    assert valid_button(full)
+    compact[ART] = 4.0
+    assert !valid_button(compact)
+    compact[ART] = 2.0
+    compact[LEVEL] = 1.5
+    assert !valid_button(compact)
+    compact[LEVEL] = 0.5
+    assert valid_button(compact)
+}
+
+test "INIT_BUTTON and PAINT_BUTTON match across 128-float and 6900-float surfaces without touching tail slots" {
+    let out_small: [f32; 12000] = [0.0; 12000]
+    let out_full: [f32; 12000] = [0.0; 12000]
+    let sentinel: f32 = 42.5
+    for mini in 0..2 {
+        for art in 0..4 {
+            let small: [f32; 128] = [0.0; 128]
+            let full: [f32; 6900] = [0.0; 6900]
+            for i in 128..6900 { full[i] = sentinel }
+            small[ART] = art.to_f32()
+            small[FINISH] = (art%6).to_f32()
+            small[MINI] = mini.to_f32()
+            small[W] = if mini == 1 { 280.0 } else { 390.0 }
+            small[H] = if mini == 1 { BASE_BUBBLE } else { 220.0 }
+            small[MOVING] = 1.0
+            small[TIME] = 128.0
+            for i in 0..128 { full[i] = small[i] }
+
+            assert invoke(INIT_BUTTON,mut small,mut out_small) == 0
+            assert invoke(INIT_BUTTON,mut full,mut out_full) == 0
+            for i in 0..128 { assert small[i] == full[i] }
+            assert small[PRESS] == 1.0 && small[PRESENCE] == 1.0
+            assert small[REVEAL] == 1.0 && small[REVEAL_START] == 1.0
+            assert small[TINTED] == small[COLOR_FROM] && small[TINTED] == small[COLOR_TO]
+            for i in 128..6900 { assert full[i] == sentinel }
+
+            let n_small = invoke(PAINT_BUTTON,mut small,mut out_small)
+            let n_full = invoke(PAINT_BUTTON,mut full,mut out_full)
+            assert n_small > 0 && n_small == n_full
+            for i in 0..128 { assert small[i] == full[i] }
+            for i in 0..n_small.to_u64() { assert out_small[i] == out_full[i] }
+            for i in 128..6900 { assert full[i] == sentinel }
+        }
+    }
+    let too_short: [f32; 127] = [0.0; 127]
+    assert invoke(INIT_BUTTON,mut too_short,mut out_small) == -1
+    assert invoke(PAINT_BUTTON,mut too_short,mut out_small) == -1
+}
+
+test "view_host init and frame match across 128-float and 6900-float surfaces" {
+    let app: [f32; 64] = [0.0; 64]
+    app[COLOR] = 2.0
+    app[THEME_INDEX] = 1.0
+    app[THEME_COUNT] = 3.0
+    let out_small: [f32; 12000] = [0.0; 12000]
+    let out_full: [f32; 12000] = [0.0; 12000]
+    for mini in 0..2 {
+        let small: [f32; 128] = [0.0; 128]
+        let full: [f32; 6900] = [0.0; 6900]
+        for i in 128..6900 { full[i] = -7.25 }
+        small[ART] = 2.0
+        small[MINI] = mini.to_f32()
+        full[ART] = 2.0
+        full[MINI] = mini.to_f32()
+
+        assert view_host(VIEW_INIT,mut small,mut app) == 5
+        assert view_host(VIEW_INIT,mut full,mut app) == 5
+        for i in 0..128 { assert small[i] == full[i] }
+        for i in 128..6900 { assert full[i] == -7.25 }
+
+        small[W] = if mini == 1 { 280.0 } else { 360.0 }
+        small[H] = if mini == 1 { BASE_BUBBLE } else { 200.0 }
+        small[MOVING] = 1.0
+        small[TIME] = 32.0
+        small[VIEW_ARG] = 1.0
+        for i in 0..128 { full[i] = small[i] }
+
+        let r_small = view_host(VIEW_FRAME,mut small,mut out_small)
+        let r_full = view_host(VIEW_FRAME,mut full,mut out_full)
+        assert r_small == 1 && r_full == 1
+        assert out_small[0] == out_full[0] && out_small[0] > 2.0
+        for i in 0..128 { assert small[i] == full[i] }
+        for i in 0..out_small[0].to_u64() { assert out_small[i] == out_full[i] }
+        for i in 128..6900 { assert full[i] == -7.25 }
+    }
+    let too_short: [f32; 127] = [0.0; 127]
+    assert view_host(VIEW_INIT,mut too_short,mut app) == -1
+}
+
+test "restart_preview matches across 128-float and 6900-float surfaces" {
+    let raw = r#"{"material":"glass","effect":"prism","showMs":350,"openMs":450,"closeMs":350,"hideMs":250,"releaseMs":550}"#
+    let code = compile_skin(theme_table(raw)?,0)?
+    for mini in 0..2 {
+        let small: [f32; 128] = [0.0; 128]
+        let full: [f32; 6900] = [0.0; 6900]
+        for i in 128..6900 { full[i] = 9.5 }
+        assert theme_host(CONFIGURE_SKIN,mut small,mut code) == 0
+        assert theme_host(CONFIGURE_SKIN,mut full,mut code) == 0
+        small[MINI] = mini.to_f32()
+        full[MINI] = mini.to_f32()
+        small[PLAYHEAD] = 1234.0
+        full[PLAYHEAD] = 1234.0
+        let start: [f32; 1] = [1.0]
+        assert theme_host(START_PREVIEW,mut small,mut start) == 1
+        assert theme_host(START_PREVIEW,mut full,mut start) == 1
+        for i in 0..128 { assert small[i] == full[i] }
+        assert small[PLAYHEAD] == 0.0 && small[RELEASE_MS] == 550.0
+        assert small[PRESENCE] == 1.0-small[MINI]
+        for i in 128..6900 { assert full[i] == 9.5 }
+
+        let p_small: [f32; 7] = [900.0,336.0,3.0,850.0,16.0,1.0,1.0]
+        let p_full: [f32; 7] = [900.0,336.0,3.0,850.0,16.0,1.0,1.0]
+        assert theme_host(FRAME_PREVIEW,mut small,mut p_small) == 0
+        assert theme_host(FRAME_PREVIEW,mut full,mut p_full) == 0
+        for i in 0..128 { assert small[i] == full[i] }
+        for i in 0..7 { assert p_small[i] == p_full[i] }
+    }
+}
+
+pub fn bench_button_initialise(mut b: std.perf.Bencher) -> u64 {
+    let s: [f32; 6900] = [0.0; 6900]
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while b.step() {
+        s[ART] = (i % 4u64).to_f32()
+        s[FINISH] = (i % 6u64).to_f32()
+        s[MINI] = 0.0
+        initialise(mut s)
+        acc = acc.wrapping_add(s[TINTED].to_u64())
+        i += 1u64
+    }
+    acc
+}
+
+pub fn bench_restart_preview(mut b: std.perf.Bencher) -> u64 {
+    let s: [f32; 6900] = [0.0; 6900]
+    s[ART] = 2.0
+    s[EFFECT] = 4.0
+    s[OPEN_MS] = 450.0
+    s[CLOSE_MS] = 350.0
+    s[SHOW_MS] = 350.0
+    s[HIDE_MS] = 250.0
+    s[ACCENT] = 0xff405di32.to_f32()
+    s[RELEASE_MS] = 550.0
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while b.step() {
+        s[MINI] = (i & 1u64).to_f32()
+        s[PLAYHEAD] = (i % 60000u64).to_f32()
+        restart_preview(mut s)
+        acc = acc.wrapping_add(s[TINTED].to_u64()).wrapping_add(s[PRESENCE].to_u64())
+        i += 1u64
+    }
+    acc
+}
