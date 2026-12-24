@@ -322,8 +322,8 @@ fn pixel_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
         ring_depth[k] = depth
         ring_edge[k] = edge
         ring_scale[k] = pitch*born
-        if born < 1.0 { ring_retract[k] = 0.38*(1.0-born) }
-        if held != 0.0 && edge != 0.0 { ring_lift_edge[k] = 0.075*edge*held }
+        ring_retract[k] = 0.38*(1.0-born)
+        ring_lift_edge[k] = 0.075*edge*held
         if need_launch {
             ring_launch[k] = smooth(1.0-std.f32.abs(launch_base-depth*3.0))
         }
