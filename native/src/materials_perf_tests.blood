@@ -471,6 +471,47 @@ pub fn bench_glass_finish_art(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
+// material: 0 ruby, 1 metal, 2 glass.
+priv fn bench_material(mut b: std.perf.Bencher, mut f: Frame, material: i32) -> u64 {
+    let samples = test_samples()
+    let out: [f32; 12000] = [0.0; 12000]
+    let acc: u64 = 0
+    while b.step() {
+        f.time = std.f32.black_box(f.time+0.001)
+        begin(mut out,0.0)
+        if material == 1 {
+            metal_art(mut out,f,96.0,samples)
+        } else if material == 2 {
+            glass_art(mut out,f,96.0,samples)
+        } else {
+            ruby_art(mut out,f,96.0,samples)
+        }
+        finish_art(mut out)
+        acc = acc.wrapping_add(bench_checksum(out))
+    }
+    acc
+}
+
+pub fn bench_metal_idle(mut b: std.perf.Bencher) -> u64 {
+    bench_material(mut b,test_frame(false,0.0,3,0.0,0.0),1)
+}
+
+pub fn bench_metal_decoding(mut b: std.perf.Bencher) -> u64 {
+    bench_material(mut b,test_frame(false,1.0,3,1.0,0.0),1)
+}
+
+pub fn bench_glass_idle(mut b: std.perf.Bencher) -> u64 {
+    bench_material(mut b,test_frame(false,0.0,4,0.0,0.0),2)
+}
+
+pub fn bench_glass_decoding(mut b: std.perf.Bencher) -> u64 {
+    bench_material(mut b,test_frame(false,1.0,4,1.0,0.0),2)
+}
+
+pub fn bench_ruby_decoding(mut b: std.perf.Bencher) -> u64 {
+    bench_material(mut b,test_frame(false,1.0,0,1.0,0.0),0)
+}
+
 pub fn bench_finish_art_only(mut b: std.perf.Bencher) -> u64 {
     let samples = test_samples()
     let f = test_frame(false,0.0,0,0.0,0.0)
