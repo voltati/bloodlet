@@ -6,11 +6,9 @@ const THEME_HEADER: u64 = 128
 const MATERIAL_NAMES: str = "metal pixel glass blood custom"
 const EFFECT_IDS: str = "rain ripples orbit mercury prism matrix none magnet helix aurora bubbles comet sparks"
 const CURVE_IDS: str = "natural linear smooth fast"
-const MOTION_INPUTS: str = "time session voice open presence press held cancel decode idle listening opening closing showing hiding index history listenTime decodeTime releaseTime stageTime progress"
 const ANIMATION_PHASES: str = "idle press showing opening listening held release decode cancel closing hiding"
 const THEME_PARAMS: str = "speed scale gain pressDepth openMs closeMs showMs hideMs voiceMs pressMs decodeMs cancelMs listenInMs listenOutMs listenSpeed idleSpeed"
 const PHASE_CURVES: str = "openCurve closeCurve showCurve hideCurve"
-const ANIMATED_KEYS: str = "x y width height rotation opacity stroke radius scaleX scaleY"
 
 struct ThemeCost {
     instances: u64 = 0
@@ -36,11 +34,66 @@ fn theme_rgb(t: Vec<ThemeField>, i: u64, fallback: f32, alpha: bool) -> f32 fail
     rgb.to_f32()
 }
 
+fn motion_input_id(key: str) -> i32 {
+    match key {
+        "time" => 0, "session" => 1, "voice" => 2, "open" => 3, "presence" => 4,
+        "press" => 5, "held" => 6, "cancel" => 7, "decode" => 8, "idle" => 9,
+        "listening" => 10, "opening" => 11, "closing" => 12, "showing" => 13,
+        "hiding" => 14, "index" => 15, "history" => 16, "listenTime" => 17,
+        "decodeTime" => 18, "releaseTime" => 19, "stageTime" => 20, "progress" => 21,
+        _ => -1
+    }
+}
+
+fn track_op_id(key: str) -> i32 {
+    match key {
+        "add" => 0, "mul" => 1, "min" => 2, "max" => 3,
+        "sin" => 4, "cos" => 5, "abs" => 6, _ => -1
+    }
+}
+
+fn path_op_id(key: str) -> i32 {
+    match key { "M" => 0, "L" => 1, "Q" => 2, "C" => 3, "Z" => 4, _ => -1 }
+}
+
+fn shape_id(key: str) -> i32 {
+    match key {
+        "rect" => 0, "ellipse" => 1, "line" => 2, "glow" => 3, "ruby" => 4,
+        "glass" => 5, "path" => 6, "group" => 7, "mesh" => 8, _ => -1
+    }
+}
+
+fn blend_id(key: str) -> i32 {
+    match key { "normal" => 0, "screen" => 1, "add" => 2, _ => -1 }
+}
+
+fn gradient_type_id(key: str) -> i32 {
+    match key { "linear" => 0, "radial" => 1, "sweep" => 2, _ => -1 }
+}
+
+fn theme_mapped_choice(t: Vec<ThemeField>, i: u64, id: i32, fallback: i32) -> i32 fails { std.Malformed } {
+    if i == 0 && fallback >= 0 { return fallback }
+    theme_check(t[i].kind == 2 && id >= 0,t[i].start_byte)?
+    id
+}
+
 fn theme_gradient(t: Vec<ThemeField>, obj: u64, mut code: Vec<f32>) fails { std.Malformed } {
     if obj == 0 { code.push(0.0); code.push(0.0); return }
-    theme_keys(t,obj,"type colors coords")?
-    let kind = theme_choice(t,obj,"type","linear radial sweep",-1)?
-    let colors = prop(t,obj,"colors")
+    theme_check(t[obj].kind == 4,t[obj].start_byte)?
+    let s_type: u64 = 0
+    let colors: u64 = 0
+    let coord: u64 = 0
+    let f = obj+1
+    while f < t[obj].end {
+        match t[f].key {
+            "type" => { s_type = f },
+            "colors" => { colors = f },
+            "coords" => { coord = f },
+            _ => { fail std.Malformed { at:t[f].start_byte } }
+        }
+        f = t[f].end
+    }
+    let kind = theme_mapped_choice(t,s_type,gradient_type_id(t[s_type].text),-1)?
     let n = theme_list(t,colors,2,8)?
     code.push((kind+1).to_f32())
     code.push(n.to_f32())
@@ -55,7 +108,6 @@ fn theme_gradient(t: Vec<ThemeField>, obj: u64, mut code: Vec<f32>) fails { std.
         code.push(rgb)
         code.push(a.to_f32())
     }
-    let coord = prop(t,obj,"coords")
     let count = 4-kind.to_u64()
     let _ = theme_list(t,coord,count,count)?
     for j in 0..count {
@@ -77,40 +129,84 @@ fn compile_track(t: Vec<ThemeField>, k: u64, fallback: f32, depth: u64, copies: 
         code.push(v)
         return
     }
-    if prop(t,k,"op") != 0 {
-        theme_keys(t,k,"op args")?
-        let op = theme_choice(t,k,"op","add mul min max sin cos abs",-1)?
-        let args = prop(t,k,"args")
-        let count = if op >= 4 { theme_list(t,args,1,1)? } else { theme_list(t,args,2,8)? }
+    theme_check(t[k].kind == 4,t[k].start_byte)?
+    let s_op: u64 = 0
+    let s_args: u64 = 0
+    let s_source: u64 = 0
+    let s_values: u64 = 0
+    let s_period: u64 = 0
+    let s_offset: u64 = 0
+    let s_smooth: u64 = 0
+    let bad_op: u64 = 0
+    let bad_src: u64 = 0
+    let f = k+1
+    while f < t[k].end {
+        match t[f].key {
+            "op" => { s_op = f; if bad_src == 0 { bad_src = f } },
+            "args" => { s_args = f; if bad_src == 0 { bad_src = f } },
+            "source" => { s_source = f; if bad_op == 0 { bad_op = f } },
+            "values" => { s_values = f; if bad_op == 0 { bad_op = f } },
+            "periodMs" => { s_period = f; if bad_op == 0 { bad_op = f } },
+            "offset" => { s_offset = f; if bad_op == 0 { bad_op = f } },
+            "smooth" => { s_smooth = f; if bad_op == 0 { bad_op = f } },
+            _ => {
+                if bad_op == 0 { bad_op = f }
+                if bad_src == 0 { bad_src = f }
+            }
+        }
+        f = t[f].end
+    }
+    if s_op != 0 {
+        theme_check(bad_op == 0,t[bad_op].start_byte)?
+        let op = theme_mapped_choice(t,s_op,track_op_id(t[s_op].text),-1)?
+        let count = if op >= 4 { theme_list(t,s_args,1,1)? } else { theme_list(t,s_args,2,8)? }
         code.push(-1.0-op.to_f32())
         code.push(count.to_f32())
-        let i = args+1
+        let i = s_args+1
         for j in 0..count {
             compile_track(t,i,0.0,depth+1,copies,mut cost,mut code)?
             i = t[i].end
         }
         return
     }
-    theme_keys(t,k,"source values periodMs offset smooth")?
-    let source = theme_choice(t,k,"source",MOTION_INPUTS,-1)?
-    let values = prop(t,k,"values")
-    let n = theme_list(t,values,2,64)?
+    theme_check(bad_src == 0,t[bad_src].start_byte)?
+    let source = theme_mapped_choice(t,s_source,motion_input_id(t[s_source].text),-1)?
+    let n = theme_list(t,s_values,2,64)?
     code.push(1.0+source.to_f32())
     code.push(n.to_f32())
-    code.push(theme_option(t,k,"periodMs",2000.0,100.0,60000.0)?)
-    code.push(theme_option(t,k,"offset",0.0,0.0,1.0)?)
-    code.push(theme_bool(t,k,"smooth",1.0)?)
-    for i in 0..n { code.push(theme_num(t,values+1+i,-3600.0,3600.0)?) }
+    code.push(theme_option_at(t,s_period,2000.0,100.0,60000.0)?)
+    code.push(theme_option_at(t,s_offset,0.0,0.0,1.0)?)
+    code.push(theme_bool_at(t,s_smooth,1.0)?)
+    for i in 0..n { code.push(theme_num(t,s_values+1+i,-3600.0,3600.0)?) }
+}
+
+fn path_all_literal(t: Vec<ThemeField>, commands: u64, n: u64) -> bool {
+    let i = commands+1
+    for j in 0..n {
+        if t[i].kind != 5 { return false }
+        let count = t[i].value.to_u64()
+        if count < 1 || count > 7 { return false }
+        let k = i+2
+        for p in 1..count {
+            if t[k].kind != 1 { return false }
+            k = t[k].end
+        }
+        i = t[i].end
+    }
+    true
 }
 
 fn compile_path(t: Vec<ThemeField>, commands: u64, copies: u64,
                 mut cost: ThemeCost, mut code: Vec<f32>) fails { std.Malformed } {
     let n = theme_list(t,commands,2,128)?
+    let literal = path_all_literal(t,commands,n)
+    let head = code.len()
+    if literal { code.push(0.0) }
     code.push(n.to_f32())
     let i = commands+1
     for j in 0..n {
         let count = theme_list(t,i,1,7)?
-        let op = choice_id("M L Q C Z",t[i+1].text)
+        let op = path_op_id(t[i+1].text)
         let arity: u64 = match op { 0 => 2, 1 => 2, 2 => 4, 3 => 6, 4 => 0, _ => 99 }
         theme_check((j != 0 || op == 0) && count == arity+1,t[i].start_byte)?
         cost.work += 2*copies
@@ -118,10 +214,24 @@ fn compile_path(t: Vec<ThemeField>, commands: u64, copies: u64,
         code.push(op.to_f32())
         let k = i+2
         for p in 0..arity {
-            compile_track(t,k,0.0,0,copies,mut cost,mut code)?
+            if literal {
+                cost.work += copies
+                theme_check(cost.work <= 6000,t[k].start_byte)?
+                code.push(theme_num(t,k,-3600.0,3600.0)?)
+            } else {
+                compile_track(t,k,0.0,0,copies,mut cost,mut code)?
+            }
             k = t[k].end
         }
         i = t[i].end
+    }
+    if literal {
+        let len = code.len()-head-1
+        code[head] = -len.to_f32()
+        // Skin.draw uses absolute layer offsets as material IDs. Keep the
+        // old footprint of one tag per coordinate, including the new marker.
+        let coordinates = len-n-1
+        for pad in 1..coordinates { code.push(0.0) }
     }
 }
 
@@ -129,12 +239,48 @@ fn compile_layers(t: Vec<ThemeField>, list: u64, color: f32, parent: u64, depth:
                   mut cost: ThemeCost, mut code: Vec<f32>) fails { std.Malformed } {
     let n = theme_list(t,list,if depth == 0 { 0 } else { 1 },32)?
     let i = list+1
-    let keys = ANIMATED_KEYS.split(" ")
     for j in 0..n {
-        theme_keys(t,i,"shape color repeat stagger blend gradient commands children model x y width height rotation opacity stroke radius scaleX scaleY")?
-        let shape = theme_choice(t,i,"shape","rect ellipse line glow ruby glass path group mesh",-1)?
-        let rgb = theme_rgb(t,prop(t,i,"color"),color,false)?
-        let count = theme_option(t,i,"repeat",1.0,1.0,64.0)?
+        theme_check(t[i].kind == 4,t[i].start_byte)?
+        let s_shape: u64 = 0
+        let s_color: u64 = 0
+        let s_repeat: u64 = 0
+        let s_stagger: u64 = 0
+        let s_blend: u64 = 0
+        let s_gradient: u64 = 0
+        let s_commands: u64 = 0
+        let s_children: u64 = 0
+        let s_model: u64 = 0
+        // Compiled track order puts opacity first so hidden copies short-circuit.
+        let tr: [u64; 10] = [0; 10]
+        let f = i+1
+        while f < t[i].end {
+            match t[f].key {
+                "shape" => { s_shape = f },
+                "color" => { s_color = f },
+                "repeat" => { s_repeat = f },
+                "stagger" => { s_stagger = f },
+                "blend" => { s_blend = f },
+                "gradient" => { s_gradient = f },
+                "commands" => { s_commands = f },
+                "children" => { s_children = f },
+                "model" => { s_model = f },
+                "opacity" => { tr[0] = f },
+                "x" => { tr[1] = f },
+                "y" => { tr[2] = f },
+                "width" => { tr[3] = f },
+                "height" => { tr[4] = f },
+                "rotation" => { tr[5] = f },
+                "stroke" => { tr[6] = f },
+                "radius" => { tr[7] = f },
+                "scaleX" => { tr[8] = f },
+                "scaleY" => { tr[9] = f },
+                _ => { fail std.Malformed { at:t[f].start_byte } }
+            }
+            f = t[f].end
+        }
+        let shape = theme_mapped_choice(t,s_shape,shape_id(t[s_shape].text),-1)?
+        let rgb = theme_rgb(t,s_color,color,false)?
+        let count = theme_option_at(t,s_repeat,1.0,1.0,64.0)?
         let copies = parent*count.to_u64()
         cost.instances += copies
         theme_check(depth <= 4 && cost.instances <= 256 && std.f32.floor(count) == count,t[i].start_byte)?
@@ -142,29 +288,26 @@ fn compile_layers(t: Vec<ThemeField>, list: u64, color: f32, parent: u64, depth:
         code.push(0.0)
         code.push(0.0)
         code.push(count)
-        code.push(theme_option(t,i,"stagger",0.0,-1.0,1.0)?)
+        code.push(theme_option_at(t,s_stagger,0.0,-1.0,1.0)?)
         code.push(shape.to_f32())
-        code.push(theme_choice(t,i,"blend","normal screen add",0)?.to_f32())
+        code.push(theme_mapped_choice(t,s_blend,blend_id(t[s_blend].text),0)?.to_f32())
         code.push(rgb)
-        theme_gradient(t,prop(t,i,"gradient"),mut code)?
+        theme_gradient(t,s_gradient,mut code)?
         code.push(phase.to_f32())
         for p in 0..10 {
-            let initial: f32 = if p == 2 || p == 3 { 16.0 } else if p == 5 || p >= 8 { 1.0 } else { 0.0 }
-            compile_track(t,prop(t,i,keys[p]),initial,0,copies,mut cost,mut code)?
+            let initial: f32 = if p == 3 || p == 4 { 16.0 } else if p == 0 || p >= 8 { 1.0 } else { 0.0 }
+            compile_track(t,tr[p],initial,0,copies,mut cost,mut code)?
         }
-        let commands = prop(t,i,"commands")
-        let children = prop(t,i,"children")
-        let model = prop(t,i,"model")
-        theme_check((model != 0) == (shape == 8),t[i].start_byte)?
+        theme_check((s_model != 0) == (shape == 8),t[i].start_byte)?
         if shape == 8 {
-            theme_check(prop(t,i,"gradient") == 0,t[i].start_byte)?
-            compile_model(t,model,rgb,copies,mut cost,mut code)?
+            theme_check(s_gradient == 0,t[i].start_byte)?
+            compile_model(t,s_model,rgb,copies,mut cost,mut code)?
         }
-        theme_check((commands != 0) == (shape == 6) && (children != 0) == (shape == 7),t[i].start_byte)?
-        if shape == 6 { compile_path(t,commands,copies,mut cost,mut code)? }
+        theme_check((s_commands != 0) == (shape == 6) && (s_children != 0) == (shape == 7),t[i].start_byte)?
+        if shape == 6 { compile_path(t,s_commands,copies,mut cost,mut code)? }
         let child = code.len()
         code[base+1] = child.to_f32()
-        if shape == 7 { compile_layers(t,children,rgb,copies,depth+1,0,mut cost,mut code)? }
+        if shape == 7 { compile_layers(t,s_children,rgb,copies,depth+1,0,mut cost,mut code)? }
         let end = code.len()
         code[base] = end.to_f32()
         i = t[i].end
@@ -202,31 +345,74 @@ fn parameter_max(i: u64) -> f32 {
 }
 
 fn compile_skin(t: Vec<ThemeField>, obj: u64) -> Vec<f32> fails { std.Malformed } {
-    theme_keys(t,obj,"material effect accent curve layers animations backdrop speed scale gain pressDepth openMs closeMs showMs hideMs voiceMs pressMs decodeMs cancelMs listenInMs listenOutMs listenSpeed idleSpeed releaseMs openCurve closeCurve showCurve hideCurve")?
-    let art = theme_choice(t,obj,"material",MATERIAL_NAMES,-1)?
-    let effect = theme_choice(t,obj,"effect",EFFECT_IDS,-1)?
+    theme_check(t[obj].kind == 4,t[obj].start_byte)?
+    let s_material: u64 = 0
+    let s_effect: u64 = 0
+    let s_accent: u64 = 0
+    let s_curve: u64 = 0
+    let s_layers: u64 = 0
+    let s_animations: u64 = 0
+    let s_backdrop: u64 = 0
+    let s_release: u64 = 0
+    let params: [u64; 16] = [0; 16]
+    let curves: [u64; 4] = [0; 4]
+    let f = obj+1
+    while f < t[obj].end {
+        match t[f].key {
+            "material" => { s_material = f },
+            "effect" => { s_effect = f },
+            "accent" => { s_accent = f },
+            "curve" => { s_curve = f },
+            "layers" => { s_layers = f },
+            "animations" => { s_animations = f },
+            "backdrop" => { s_backdrop = f },
+            "speed" => { params[0] = f },
+            "scale" => { params[1] = f },
+            "gain" => { params[2] = f },
+            "pressDepth" => { params[3] = f },
+            "openMs" => { params[4] = f },
+            "closeMs" => { params[5] = f },
+            "showMs" => { params[6] = f },
+            "hideMs" => { params[7] = f },
+            "voiceMs" => { params[8] = f },
+            "pressMs" => { params[9] = f },
+            "decodeMs" => { params[10] = f },
+            "cancelMs" => { params[11] = f },
+            "listenInMs" => { params[12] = f },
+            "listenOutMs" => { params[13] = f },
+            "listenSpeed" => { params[14] = f },
+            "idleSpeed" => { params[15] = f },
+            "releaseMs" => { s_release = f },
+            "openCurve" => { curves[0] = f },
+            "closeCurve" => { curves[1] = f },
+            "showCurve" => { curves[2] = f },
+            "hideCurve" => { curves[3] = f },
+            _ => { fail std.Malformed { at:t[f].start_byte } }
+        }
+        f = t[f].end
+    }
+    let art = theme_choice_at(t,s_material,MATERIAL_NAMES,-1)?
+    let effect = theme_choice_at(t,s_effect,EFFECT_IDS,-1)?
     theme_check(!pixel_effect(effect) || art == 1,t[obj].start_byte)?
     let red: i32 = 0xff405d
-    let rgb = theme_rgb(t,prop(t,obj,"accent"),red.to_f32(),false)?
+    let rgb = theme_rgb(t,s_accent,red.to_f32(),false)?
     let code: Vec<f32> = []
     for i in 0..THEME_HEADER { code.push(0.0) }
     code[ART] = if art == 4 { 0.0 } else { art.to_f32() }
     code[EFFECT] = effect.to_f32()
     code[ACCENT] = rgb
     code[CUSTOM] = if art == 4 { 1.0 } else { 0.0 }
-    code[BACKDROP] = theme_bool(t,obj,"backdrop",1.0-code[CUSTOM])?
-    code[CURVE] = theme_choice(t,obj,"curve",CURVE_IDS,0)?.to_f32()
-    let params = THEME_PARAMS.split(" ")
+    code[BACKDROP] = theme_bool_at(t,s_backdrop,1.0-code[CUSTOM])?
+    code[CURVE] = theme_choice_at(t,s_curve,CURVE_IDS,0)?.to_f32()
     for i in 0..16 {
-        code[parameter_slot(i)] = theme_option(t,obj,params[i],parameter_default(i),parameter_min(i),parameter_max(i))?
+        code[parameter_slot(i)] = theme_option_at(t,params[i],parameter_default(i),parameter_min(i),parameter_max(i))?
     }
-    let curves = PHASE_CURVES.split(" ")
     for i in 0..4 {
-        let k = prop(t,obj,curves[i])
+        let k = curves[i]
         if k == 0 { continue }
         let pos = 116+2*i
         if t[k].kind == 2 {
-            let id = theme_choice(t,obj,curves[i],"natural linear smooth fast inherit",-1)?
+            let id = theme_choice_at(t,k,"natural linear smooth fast inherit",-1)?
             if id < 4 { code[pos] = -1.0-id.to_f32() }
         } else {
             let _ = theme_list(t,k,4,4)?
@@ -238,7 +424,7 @@ fn compile_skin(t: Vec<ThemeField>, obj: u64) -> Vec<f32> fails { std.Malformed 
             }
         }
     }
-    code[109] = theme_option(t,obj,"releaseMs",320.0,1.0,2000.0)?
+    code[109] = theme_option_at(t,s_release,320.0,1.0,2000.0)?
     code[110] = art.to_f32()
     let color = rgb.to_i32()
     let light = (color/65536)*3+(color/256%256)*6+(color%256)
@@ -254,22 +440,38 @@ fn compile_skin(t: Vec<ThemeField>, obj: u64) -> Vec<f32> fails { std.Malformed 
             }
         }
     }
-    let list = prop(t,obj,"layers")
-    let animations = prop(t,obj,"animations")
     let cost = ThemeCost {}
-    if list != 0 { compile_layers(t,list,rgb,1,0,0,mut cost,mut code)? }
+    if s_layers != 0 { compile_layers(t,s_layers,rgb,1,0,0,mut cost,mut code)? }
     let idle = false
-    if animations != 0 {
-        theme_keys(t,animations,ANIMATION_PHASES)?
-        let names = ANIMATION_PHASES.split(" ")
-        for i in 0..names.len() {
-            let layers = prop(t,animations,names[i])
+    if s_animations != 0 {
+        theme_check(t[s_animations].kind == 4,t[s_animations].start_byte)?
+        let phases: [u64; 11] = [0; 11]
+        let a = s_animations+1
+        while a < t[s_animations].end {
+            match t[a].key {
+                "idle" => { phases[0] = a },
+                "press" => { phases[1] = a },
+                "showing" => { phases[2] = a },
+                "opening" => { phases[3] = a },
+                "listening" => { phases[4] = a },
+                "held" => { phases[5] = a },
+                "release" => { phases[6] = a },
+                "decode" => { phases[7] = a },
+                "cancel" => { phases[8] = a },
+                "closing" => { phases[9] = a },
+                "hiding" => { phases[10] = a },
+                _ => { fail std.Malformed { at:t[a].start_byte } }
+            }
+            a = t[a].end
+        }
+        for i in 0..11 {
+            let layers = phases[i]
             if layers == 0 { continue }
             if i == 0 && t[layers].value > 0.0 { idle = true }
             compile_layers(t,layers,rgb,1,0,i+1,mut cost,mut code)?
         }
     }
-    if art == 4 { theme_check(idle || (list != 0 && t[list].value > 0.0),t[obj].start_byte)? }
+    if art == 4 { theme_check(idle || (s_layers != 0 && t[s_layers].value > 0.0),t[obj].start_byte)? }
     code
 }
 

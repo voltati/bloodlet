@@ -1,0 +1,420 @@
+namespace goccia_audio
+
+// Verify that Themes.kt Skin.draw can walk the entire rendered command buffer
+// without bounds errors, unbalanced group pops, or non-finite values.
+priv fn verify_skin_draw_buffer(code: [f32], out: [f32], end: i32) -> bool {
+    if end < THEME_HEADER.to_i32() || end.to_u64() > out.len() { return false }
+    if !std.f32.is_finite(out[109]) { return false }
+    let k: u64 = THEME_HEADER
+    let limit = end.to_u64()
+    let depth: i32 = 0
+    while k < limit {
+        let id = out[k].to_i32()
+        if id < 0 {
+            if id != -1 || depth <= 0 { return false }
+            depth -= 1
+            k += 1
+            continue
+        }
+        let at = id.to_u64()
+        if at < THEME_HEADER || at+9 > code.len() || k+11 > limit { return false }
+        let shape = code[at+4].to_i32()
+        let grad_n = code[at+8].to_u64()
+        let grad_type = code[at+7].to_i32()
+        let coord_n: u64 = if grad_type > 0 { (5-grad_type).to_u64() } else { 0 }
+        if at+9+grad_n*2+coord_n > code.len() { return false }
+        for j in 1..11 {
+            if !std.f32.is_finite(out[k+j]) { return false }
+        }
+        k += 11
+        if shape == 7 {
+            depth += 1
+            continue
+        }
+        if shape == 6 {
+            if k >= limit { return false }
+            let n = out[k].to_u64()
+            k += 1
+            for cmd in 0..n {
+                if k >= limit { return false }
+                let op = out[k].to_i32()
+                k += 1
+                let argc: u64 = match op { 0 => 2, 1 => 2, 2 => 4, 3 => 6, 4 => 0, _ => 99 }
+                if argc == 99 || k+argc > limit { return false }
+                for c in 0..argc {
+                    if !std.f32.is_finite(out[k+c]) { return false }
+                }
+                k += argc
+            }
+        } else if shape == 8 {
+            if k >= limit { return false }
+            let m = out[k].to_u64()
+            k += 1
+            if k+7*m > limit { return false }
+            for f in 0..m {
+                for j in 0..7 {
+                    if !std.f32.is_finite(out[k+7*f+j]) { return false }
+                }
+            }
+            k += 7*m
+        }
+    }
+    depth == 0 && k == limit
+}
+
+priv fn ref_insert_sort_faces(mut order: [u64], mut depths: [f32], m: u64) {
+    for i in 1..m {
+        let z = depths[i]
+        let p = order[i]
+        let j = i
+        while j > 0 && depths[j-1] > z {
+            depths[j] = depths[j-1]
+            order[j] = order[j-1]
+            j -= 1
+        }
+        depths[j] = z
+        order[j] = p
+    }
+}
+
+priv fn build_mesh_theme_json(faces: u64) -> str {
+    let verts: u64 = 64
+    let b = std.bytes.Bytes.with_capacity(16384)
+    b.push_str(r#"{"material":"custom","effect":"none","layers":[{"shape":"mesh","model":{"camera":180,"ambient":0.4,"gloss":0.5,"rotateX":{"source":"time","periodMs":4000,"values":[0,360]},"rotateY":{"source":"voice","values":[-30,30]},"vertices":["#)
+    for i in 0..verts {
+        if i > 0 { b.push_byte(',') }
+        let angle = i.to_f32()*0.37
+        let x = std.f32.round(std.f32.cos(angle)*35.0).to_i32()
+        let y = std.f32.round(std.f32.sin(angle*1.3)*35.0).to_i32()
+        let z = ((i%11).to_i32()-5)*6
+        b.push_str("[${x},${y},${z}]")
+    }
+    b.push_str(r#"],"faces":["#)
+    for i in 0..faces {
+        if i > 0 { b.push_byte(',') }
+        let a = (i*7)%verts
+        let c = (a+1+(i%5))%verts
+        let d = (c+1+((i/3)%7))%verts
+        if d == a { d = (d+1)%verts }
+        if d == c { d = (d+1)%verts }
+        b.push_str("[${a},${c},${d}]")
+    }
+    b.push_str(r#"]}}]}"#)
+    std.text.from_utf8_lossy(b)
+}
+
+priv fn rich_custom_skin_json() -> str {
+    r##"{"material":"custom","effect":"none","accent":"#ffbd48","openMs":610,"closeMs":545,"openCurve":[0.23,0.09,0.18,1],"closeCurve":"smooth","pressDepth":0.065,"pressMs":61,"voiceMs":114,"gain":1.18,"listenInMs":390,"listenOutMs":255,"releaseMs":520,"idleSpeed":0.4,"listenSpeed":1.23,"cancelMs":96,"decodeMs":117,"layers":[{"shape":"group","children":[{"shape":"ellipse","width":170,"height":170,"gradient":{"type":"radial","coords":[0,0,85],"colors":["#ffeb50","#ffc534","#52e53908","#00c02a05"]},"opacity":{"op":"add","args":[{"source":"time","periodMs":4100,"values":[0.54,0.79,0.54]},{"source":"voice","values":[0,0.2]}]}},{"shape":"path","commands":[["M",0,0],["L",-0.3,-55.2],["L",6.3,-57.5],["L",8.3,-52.5],["L",13.5,-55.4],["L",17.7,-52.1],["L",27.2,-54],["L",27,-47.5],["L",34.2,-47.6],["L",35.1,-44.1],["L",41,-40.4],["L",40,-35.4],["L",48,-31.7],["L",49.5,-28.1],["L",52.7,-26.4],["L",53.2,-19.5],["L",56,-16.2],["L",52.2,-10],["L",60.9,-4.7],["L",53.2,-0.2],["L",60.4,6.1],["L",53.4,9.9],["L",57.8,16.7],["L",51.7,19.2],["L",54.1,24.2],["L",47.8,28.7],["Z"]],"gradient":{"type":"radial","coords":[0,0,62],"colors":["#fff8be","#ffd559","#88ff9412","#03ff7a0e"]},"repeat":4,"rotation":{"source":"index","smooth":false,"values":[0,270]},"stagger":0.25,"opacity":{"source":"time","periodMs":2340,"values":[0.52,0.9,0.52]},"blend":"screen"},{"shape":"path","commands":[["M",-12,7],["C",-8,-11,-23,-14,-10,-22],["C",{"source":"time","periodMs":2160,"values":[-4,9,-4]},-30,-6,-12,11,-11],["Q",19,-12,18,5],["Z"]],"gradient":{"type":"linear","coords":[-14,0,1,-29],"colors":["#fffccc","#ffdd6a","#ff9523","#ff5914"]},"stroke":0.88,"blend":"screen"},{"shape":"group","repeat":6,"stagger":0.16,"opacity":{"source":"cancel","values":[1,0]},"rotation":{"source":"index","smooth":false,"values":[0,300]},"children":[{"shape":"path","commands":[["M",-49,-7],["Q",-47,-23,-37,-31],["L",-34,-29],["Q",-31,-39,-21,-38],["L",-17,-31],["Q",-7,-29,-14,-21],["L",-8,-18],["Q",-11,-10,-1,-7],["Q",-5,0,-20,-4],["L",-23,3],["Q",-28,1,-31,7],["Q",-42,10,-40,1],["L",-46,1],["Z"]],"color":"#88809a","opacity":0.45},{"shape":"ellipse","width":10,"height":10,"x":12,"y":-18,"color":"#ffe498"}]},{"shape":"mesh","model":{"vertices":[[1,-24,0],[-12,-7,0],[-4,-3,10],[9,-11,6],[11,-8,-3],[0,-9,-9],[-6,21,-1],[6,16,4]],"faces":[[0,1,2,"#68faff"],[0,2,3,"#886bff"],[0,3,4,"#ff88f4"],[0,4,5,"#c177ff"],[0,5,1,"#cbbaff"],[1,2,6,"#7774ff"],[2,3,7,"#481cc7"],[2,7,6,"#17095f"],[3,4,7,"#c165ff"],[4,5,7,"#7721b8"],[1,5,6,"#5136ee"]],"camera":170,"ambient":0.53,"gloss":0.61,"rotateY":{"op":"add","args":[{"source":"time","values":[-14,19,-14],"periodMs":3700},{"source":"voice","values":[0,-12],"smooth":false}]},"lightZ":{"source":"voice","values":[0.64,1.25],"smooth":false}}}],"scaleX":{"source":"open","smooth":false,"values":[0.694,1]},"scaleY":{"source":"open","smooth":false,"values":[0.694,1]}},{"shape":"group","repeat":16,"opacity":0,"children":[{"shape":"path","commands":[["M",0,0],["L",10,10],["L",20,0],["Z"]]}]}],"animations":{"idle":[{"shape":"glow","color":"#e1cfff","width":27,"height":27,"opacity":{"source":"time","values":[0.05,0.42,0.05],"periodMs":4000},"x":-14,"y":-16,"blend":"screen"}],"listening":[{"shape":"group","repeat":8,"stagger":-0.125,"rotation":{"source":"index","values":[0,315],"smooth":false},"children":[{"shape":"glow","color":"#aa64ff","width":32,"height":38,"y":-40,"blend":"screen"}]}],"held":[{"shape":"path","commands":[["M",0,-4],["L",-2,1],["L",0,4],["L",2,0],["Z"]],"repeat":8,"opacity":{"source":"cancel","values":[1,0]}}],"release":[{"shape":"ellipse","width":112,"height":112,"stroke":{"source":"progress","values":[3.8,0.45]},"opacity":{"source":"progress","values":[0,0.55,0]}}],"decode":[{"shape":"path","commands":[["M",-42,-15],["Q",-33,-42,0,-44]],"stroke":1.4}],"cancel":[{"shape":"ellipse","width":160,"height":160,"color":"#ff2041","stroke":1.7}]}}"##
+}
+
+priv fn compile_err_at(raw: str) -> u64 {
+    try {
+        let t = theme_table(raw)?
+        let _ = compile_skin(t,0)?
+        0
+    } catch { std.Malformed { at } => at }
+}
+
+test "single-pass compiler rejects unknown keys with exact byte offsets and is key-order independent" {
+    // Unknown key in skin root
+    let bad_skin = r#"{"material":"custom","effect":"none","bogus":1,"layers":[{"shape":"ellipse"}]}"#
+    assert compile_err_at(bad_skin) == 45
+
+    // Unknown key in layer
+    let bad_layer = r#"{"material":"custom","effect":"none","layers":[{"shape":"rect","nope":2}]}"#
+    assert compile_err_at(bad_layer) == 70
+
+    // Unknown key in gradient
+    let bad_grad = r##"{"material":"custom","effect":"none","layers":[{"shape":"rect","gradient":{"type":"linear","colors":["#112233","#445566"],"coords":[0,0,1,1],"bad":0}}]}"##
+    assert compile_err_at(bad_grad) == 147
+
+    // Mixed op/source track: op present rejects source at source's value start_byte
+    let bad_op_track = r#"{"material":"custom","effect":"none","layers":[{"shape":"rect","x":{"source":"voice","op":"add","args":[1,2]}}]}"#
+    assert compile_err_at(bad_op_track) == 77
+
+    // Mixed args/source track without op: rejects args at args' value start_byte
+    let bad_src_track = r#"{"material":"custom","effect":"none","layers":[{"shape":"rect","x":{"args":[1,2],"source":"voice","values":[0,1]}}]}"#
+    assert compile_err_at(bad_src_track) == 75
+
+    // Unknown key in model
+    let bad_model = r#"{"material":"custom","effect":"none","layers":[{"shape":"mesh","model":{"vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]],"extra":3}}]}"#
+    assert compile_err_at(bad_model) == 135
+
+    // Unknown key in animations
+    let bad_anim = r#"{"material":"custom","effect":"none","layers":[{"shape":"rect"}],"animations":{"weird":[]}}"#
+    assert compile_err_at(bad_anim) == 87
+
+    // Unknown key in pack root (valid_pack)
+    let bad_pack = r#"{"version":1,"name":"Test","extra":true,"home":{},"floating":{}}"#
+    let pack_err = try { valid_pack(theme_table(bad_pack)?)?; 0u64 } catch { std.Malformed { at } => at }
+    assert pack_err == 35
+
+    // Key-order independence across skin, layer, gradient, track, model, and animations
+    let a = r##"{"material":"custom","effect":"none","accent":"#123456","openMs":500,"releaseMs":400,"openCurve":"fast","layers":[{"shape":"rect","x":{"source":"voice","values":[0,10],"smooth":false,"periodMs":1500},"opacity":0.8,"width":40,"gradient":{"type":"linear","colors":["#112233","#445566"],"coords":[0,0,10,10]}},{"shape":"mesh","model":{"camera":120,"gloss":0.3,"vertices":[[0,0,0],[5,0,0],[0,5,0]],"faces":[[0,1,2]]}}],"animations":{"idle":[{"shape":"ellipse"}],"cancel":[{"shape":"line"}]}}"##
+    let b = r##"{"animations":{"cancel":[{"shape":"line"}],"idle":[{"shape":"ellipse"}]},"layers":[{"gradient":{"coords":[0,0,10,10],"colors":["#112233","#445566"],"type":"linear"},"width":40,"opacity":0.8,"x":{"periodMs":1500,"smooth":false,"values":[0,10],"source":"voice"},"shape":"rect"},{"model":{"faces":[[0,1,2]],"vertices":[[0,0,0],[5,0,0],[0,5,0]],"gloss":0.3,"camera":120},"shape":"mesh"}],"openCurve":"fast","releaseMs":400,"openMs":500,"accent":"#123456","effect":"none","material":"custom"}"##
+    let ca = compile_skin(theme_table(a)?,0)?
+    let cb = compile_skin(theme_table(b)?,0)?
+    assert ca.len() == cb.len()
+    for i in 0..ca.len() { assert ca[i] == cb[i] }
+}
+
+test "zero-opacity short-circuit skips hidden layers and preserves visible instances" {
+    let raw = r#"{"material":"custom","effect":"none","layers":[{"shape":"group","repeat":16,"opacity":0,"children":[{"shape":"path","commands":[["M",0,0],["L",10,10]]}]},{"shape":"group","repeat":4,"opacity":{"source":"index","smooth":false,"values":[0,1,0,0.5]},"x":{"source":"index","smooth":false,"values":[10,40]},"children":[{"shape":"ellipse","width":20,"height":30}]}]}"#
+    let code = compile_skin(theme_table(raw)?,0)?
+    let out: [f32; 512] = [0.0; 512]
+    let end = render_theme(code,mut out)
+    // Only index 1 (opacity 1.0 -> 255) and index 3 (opacity 0.5 -> 128) emit group + child + pop (-1)
+    // Each visible group: 11 (group) + 11 (child) + 1 (-1.0) = 23 floats; 2 visible = 46 floats => end = 174
+    assert end == 174
+    assert verify_skin_draw_buffer(code,out,end)
+    // Instance i=1: index = 1/3, x = 20, alpha = 255
+    assert std.f32.abs(out[129]-20.0) < 0.01 && out[134] == 255.0
+    // Instance i=3: index = 1.0, x = 40, alpha = 128
+    assert std.f32.abs(out[152]-40.0) < 0.01 && out[157] == 128.0
+}
+
+test "literal path preserves following material ID at its original bytecode offset" {
+    let raw = r#"{"material":"custom","effect":"none","layers":[{"shape":"path","commands":[["M",1,2],["L",3,4]]},{"shape":"ellipse"}]}"#
+    let code = compile_skin(theme_table(raw)?,0)?
+    let out: [f32; 256] = [0.0; 256]
+    let end = render_theme(code,mut out)
+    assert verify_skin_draw_buffer(code,out,end)
+    // 30 layer words, one count, two opcodes and four tagged coordinates.
+    assert out[THEME_HEADER+11+7] == 169.0
+    assert code[169+4] == 1.0
+}
+
+test "static literal paths emit flat fast-copy bytecode and identical draw commands" {
+    let static_json = r#"{"material":"custom","effect":"none","layers":[{"shape":"path","x":3,"y":-4,"commands":[["M",1,2],["L",3,4],["Q",5,6,7,8],["C",9,10,11,12,13,14],["Z"]]}]}"#
+    let dynamic_json = r#"{"material":"custom","effect":"none","layers":[{"shape":"path","x":3,"y":-4,"commands":[["M",{"source":"voice","values":[1,1]},2],["L",3,4],["Q",5,6,7,8],["C",9,10,11,12,13,14],["Z"]]}]}"#
+    let c_static = compile_skin(theme_table(static_json)?,0)?
+    let c_dynamic = compile_skin(theme_table(dynamic_json)?,0)?
+    // Static path must be strictly more compact than dynamic path
+    assert c_static.len() < c_dynamic.len()
+    let o_static: [f32; 256] = [0.0; 256]
+    let o_dynamic: [f32; 256] = [0.0; 256]
+    let e_static = render_theme(c_static,mut o_static)
+    let e_dynamic = render_theme(c_dynamic,mut o_dynamic)
+    assert e_static == e_dynamic
+    assert verify_skin_draw_buffer(c_static,o_static,e_static)
+    assert verify_skin_draw_buffer(c_dynamic,o_dynamic,e_dynamic)
+    // Every single output float (transform + path command stream) must match identically
+    for i in THEME_HEADER..e_static.to_u64() {
+        assert o_static[i] == o_dynamic[i]
+    }
+    // Verify exact path command stream: [5, 0, 1,2, 1, 3,4, 2, 5,6,7,8, 3, 9,10,11,12,13,14, 4]
+    let base: u64 = THEME_HEADER+11
+    let expected: [f32; 20] = [5.0,0.0,1.0,2.0,1.0,3.0,4.0,2.0,5.0,6.0,7.0,8.0,3.0,9.0,10.0,11.0,12.0,13.0,14.0,4.0]
+    for i in 0..20 { assert o_static[base+i] == expected[i] }
+}
+
+test "3D face merge sort matches insertion sort identically with exact stability up to 384 faces" {
+    let sizes: [u64; 14] = [1,2,15,16,17,31,32,33,64,127,128,255,383,384]
+    for m in sizes {
+        // Pattern 0: reverse, 1: already sorted, 2: all ties, 3: bucketed ties, 4: pseudo-random with ties
+        for pattern in 0..5 {
+            let o_fast: [u64; 384] = [0; 384]
+            let d_fast: [f32; 384] = [0.0; 384]
+            let o_ref: [u64; 384] = [0; 384]
+            let d_ref: [f32; 384] = [0.0; 384]
+            let seed: u64 = 0x9e3779b97f4a7c15
+            for i in 0..m {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let z: f32 = match pattern {
+                    0 => (m-i).to_f32(),
+                    1 => i.to_f32(),
+                    2 => 42.0,
+                    3 => ((seed/65536)%13).to_f32()-6.0,
+                    _ => (((seed/65536)%199).to_i32()-99).to_f32()*0.25
+                }
+                let p = 1000+4*i
+                o_fast[i] = p
+                d_fast[i] = z
+                o_ref[i] = p
+                d_ref[i] = z
+            }
+            sort_faces(mut o_fast,mut d_fast,m)
+            ref_insert_sort_faces(mut o_ref,mut d_ref,m)
+            for i in 0..m {
+                assert d_fast[i] == d_ref[i]
+                assert o_fast[i] == o_ref[i]
+            }
+        }
+    }
+}
+
+test "384-face 3D mesh renders valid, finite, back-to-front sorted command stream" {
+    let json = build_mesh_theme_json(384)
+    let code = compile_skin(theme_table(json)?,0)?
+    let out: [f32; 3200] = [0.0; 3200]
+    out[LAYER_CLOCK] = 750.0
+    out[VOICE] = 0.6
+    let end = render_theme(code,mut out)
+    assert end == (THEME_HEADER+11+1+7*384).to_i32()
+    assert out[THEME_HEADER+11] == 384.0
+    assert verify_skin_draw_buffer(code,out,end)
+}
+
+test "rich custom theme renders validly across all lifecycle phases" {
+    let code = compile_skin(theme_table(rich_custom_skin_json())?,0)?
+    let out: [f32; 8192] = [0.0; 8192]
+    // Idle
+    out[OPEN] = 0.0
+    out[STAGE] = IDLE
+    let e_idle = render_theme(code,mut out)
+    assert e_idle > THEME_HEADER.to_i32() && verify_skin_draw_buffer(code,out,e_idle)
+    // Listening + held
+    out[OPEN] = 1.0
+    out[STAGE] = LISTENING
+    out[LISTEN_MIX] = 1.0
+    out[HOLD_MIX] = 1.0
+    out[VOICE] = 0.7
+    out[LAYER_CLOCK] = 1234.0
+    let e_live = render_theme(code,mut out)
+    assert e_live > e_idle && verify_skin_draw_buffer(code,out,e_live)
+    // Cancel (hides cancel->0 groups)
+    out[ALERT] = 1.0
+    let e_cancel = render_theme(code,mut out)
+    assert e_cancel > THEME_HEADER.to_i32() && e_cancel < e_live && verify_skin_draw_buffer(code,out,e_cancel)
+    // Release + decode
+    out[ALERT] = 0.0
+    out[LISTEN_MIX] = 0.0
+    out[HOLD_MIX] = 0.0
+    out[STAGE] = DECODING
+    out[FADE] = 0.8
+    out[RELEASE_ACTIVE] = 1.0
+    out[RELEASE_MS] = 400.0
+    out[RELEASE_AGE] = 180.0
+    let e_decode = render_theme(code,mut out)
+    assert e_decode > THEME_HEADER.to_i32() && verify_skin_draw_buffer(code,out,e_decode)
+}
+
+test "draw_surface skips built-in art and interpolation for custom themes while keeping mixed effects" {
+    let s: [f32; 6900] = [0.0; 6900]
+    let out: [f32; 12000] = [0.0; 12000]
+    s[W] = 390.0
+    s[H] = 240.0
+    s[MOVING] = 1.0
+    assert call(INIT_BUTTON,mut s,mut out) == 0
+    s[CUSTOM] = 1.0
+    s[EFFECT] = 6.0
+    s[BACKDROP] = 0.0
+    s[OPEN] = 0.0
+    // Idle custom theme with no backdrop: only transform (2 floats header + transform) + layer marker (op 24)
+    let n_idle = draw_surface(mut s,mut out)
+    assert n_idle > 2
+    let found_marker = false
+    let p: u64 = 2
+    while p < n_idle.to_u64() {
+        let op = out[p].to_i32()
+        assert op != ART_GRID && op != ART_STAMP
+        if op == 24 { found_marker = true }
+        p += 9
+    }
+    assert found_marker
+    // Open custom theme with mixed ripples effect (effect == 1) must still interpolate and emit signal
+    s[EFFECT] = 1.0
+    s[STAGE] = LISTENING
+    s[OPEN] = 1.0
+    s[MORPH_START] = 1.0
+    s[MORPH_AGE] = 1000.0
+    s[LEVEL] = 0.7
+    s[64] = 0.8
+    let n_fx = draw_surface(mut s,mut out)
+    assert n_fx > n_idle
+}
+
+// --- Benchmarks ---
+
+pub fn bench_theme_compile(mut b: std.perf.Bencher) -> u64 {
+    let raw = rich_custom_skin_json()
+    let t: Vec<ThemeField> = try { theme_table(raw)? } catch { _ => [] }
+    let acc: u64 = 0u64
+    while b.step() {
+        let code: Vec<f32> = try { compile_skin(t,0)? } catch { _ => [] }
+        acc = acc.wrapping_add(code.len())
+    }
+    acc
+}
+
+pub fn bench_theme_load(mut b: std.perf.Bencher) -> u64 {
+    let raw = rich_custom_skin_json()
+    let acc: u64 = 0u64
+    while b.step() {
+        let code: Vec<f32> = try { compile_skin(theme_table(raw)?,0)? } catch { _ => [] }
+        acc = acc.wrapping_add(code.len())
+    }
+    acc
+}
+
+pub fn bench_theme_render_paths_and_hidden(mut b: std.perf.Bencher) -> u64 {
+    let raw = rich_custom_skin_json()
+    let code: Vec<f32> = try { compile_skin(theme_table(raw)?,0)? } catch { _ => [] }
+    let out: [f32; 8192] = [0.0; 8192]
+    out[OPEN] = 1.0
+    out[STAGE] = LISTENING
+    out[LISTEN_MIX] = 0.8
+    out[HOLD_MIX] = 0.6
+    out[VOICE] = 0.45
+    out[ALERT] = 1.0
+    let acc: u64 = 0u64
+    while b.step() {
+        out[LAYER_CLOCK] += 16.0
+        let n = render_theme(code,mut out)
+        acc = acc.wrapping_add(n.to_u64())
+    }
+    acc
+}
+
+pub fn bench_theme_project_mesh_384(mut b: std.perf.Bencher) -> u64 {
+    let raw = build_mesh_theme_json(384)
+    let code: Vec<f32> = try { compile_skin(theme_table(raw)?,0)? } catch { _ => [] }
+    let out: [f32; 3200] = [0.0; 3200]
+    out[VOICE] = 0.5
+    let acc: u64 = 0u64
+    while b.step() {
+        out[LAYER_CLOCK] += 16.0
+        let n = render_theme(code,mut out)
+        acc = acc.wrapping_add(n.to_u64())
+    }
+    acc
+}
+
+pub fn bench_theme_sort_faces_384(mut b: std.perf.Bencher) -> u64 {
+    let base_o: [u64; 384] = [0; 384]
+    let base_d: [f32; 384] = [0.0; 384]
+    let seed: u64 = 0x123456789abcdef1
+    for i in 0..384 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        base_o[i] = 1000+4*i
+        base_d[i] = (((seed/65536)%199).to_i32()-99).to_f32()*0.25
+    }
+    let o: [u64; 384] = [0; 384]
+    let d: [f32; 384] = [0.0; 384]
+    let acc: u64 = 0u64
+    while b.step() {
+        for i in 0..384 { o[i] = base_o[i]; d[i] = base_d[i] }
+        sort_faces(mut o,mut d,384)
+        acc = acc.wrapping_add(o[0]+o[383])
+    }
+    acc
+}
+
+pub fn bench_draw_surface_custom_idle(mut b: std.perf.Bencher) -> u64 {
+    let s: [f32; 6900] = [0.0; 6900]
+    let out: [f32; 12000] = [0.0; 12000]
+    s[W] = 390.0
+    s[H] = 240.0
+    s[MOVING] = 1.0
+    initialise(mut s)
+    s[CUSTOM] = 1.0
+    s[EFFECT] = 6.0
+    s[BACKDROP] = 0.0
+    let acc: u64 = 0u64
+    while b.step() {
+        s[TIME] = (s[TIME]+16.0)%60000.0
+        let n = draw_surface(mut s,mut out)
+        acc = acc.wrapping_add(n.to_u64())
+    }
+    acc
+}

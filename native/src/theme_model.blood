@@ -4,19 +4,36 @@ namespace goccia_audio
 // the viewer. Even the individual vertex components can be motion tracks.
 fn compile_model(t: Vec<ThemeField>, obj: u64, rgb: f32, copies: u64,
                  mut cost: ThemeCost, mut code: Vec<f32>) fails { std.Malformed } {
-    theme_keys(t,obj,"vertices faces rotateX rotateY camera lightX lightY lightZ ambient gloss")?
-    let vertices = prop(t,obj,"vertices")
-    let faces = prop(t,obj,"faces")
+    theme_check(t[obj].kind == 4,t[obj].start_byte)?
+    let vertices: u64 = 0
+    let faces: u64 = 0
+    let params: [u64; 8] = [0; 8]
+    let f = obj+1
+    while f < t[obj].end {
+        match t[f].key {
+            "vertices" => { vertices = f },
+            "faces" => { faces = f },
+            "rotateX" => { params[0] = f },
+            "rotateY" => { params[1] = f },
+            "camera" => { params[2] = f },
+            "lightX" => { params[3] = f },
+            "lightY" => { params[4] = f },
+            "lightZ" => { params[5] = f },
+            "ambient" => { params[6] = f },
+            "gloss" => { params[7] = f },
+            _ => { fail std.Malformed { at:t[f].start_byte } }
+        }
+        f = t[f].end
+    }
     let n = theme_list(t,vertices,3,256)?
     let m = theme_list(t,faces,1,384)?
     cost.work += copies*m*10
     theme_check(cost.work <= 6000,t[obj].start_byte)?
     code.push(n.to_f32())
     code.push(m.to_f32())
-    let names = "rotateX rotateY camera lightX lightY lightZ ambient gloss".split(" ")
     let defaults: [f32; 8] = [0.0,0.0,0.0,-0.45,-0.72,0.65,0.25,0.52]
     for j in 0..8 {
-        compile_track(t,prop(t,obj,names[j]),defaults[j],0,copies,mut cost,mut code)?
+        compile_track(t,params[j],defaults[j],0,copies,mut cost,mut code)?
     }
     let k = vertices+1
     for i in 0..n {
@@ -43,6 +60,104 @@ fn compile_model(t: Vec<ThemeField>, obj: u64, rgb: f32, copies: u64,
     }
 }
 
+fn insert_sort_faces(mut order: [u64], mut depths: [f32], start: u64, end: u64) {
+    let i = start+1
+    while i < end {
+        let z = depths[i]
+        let p = order[i]
+        let j = i
+        while j > start && depths[j-1] > z {
+            depths[j] = depths[j-1]
+            order[j] = order[j-1]
+            j -= 1
+        }
+        depths[j] = z
+        order[j] = p
+        i += 1
+    }
+}
+
+fn merge_pass(src_o: [u64], src_d: [f32], mut dst_o: [u64], mut dst_d: [f32], m: u64, width: u64) {
+    let left: u64 = 0
+    while left < m {
+        let mid = std.num.min(left+width,m)
+        let right = std.num.min(left+2*width,m)
+        if mid < right && !(src_d[mid-1] > src_d[mid]) {
+            for idx in left..right {
+                dst_d[idx] = src_d[idx]
+                dst_o[idx] = src_o[idx]
+            }
+            left = right
+            continue
+        }
+        let i = left
+        let j = mid
+        let k = left
+        while i < mid && j < right {
+            if !(src_d[i] > src_d[j]) {
+                dst_d[k] = src_d[i]
+                dst_o[k] = src_o[i]
+                i += 1
+            } else {
+                dst_d[k] = src_d[j]
+                dst_o[k] = src_o[j]
+                j += 1
+            }
+            k += 1
+        }
+        while i < mid {
+            dst_d[k] = src_d[i]
+            dst_o[k] = src_o[i]
+            i += 1
+            k += 1
+        }
+        while j < right {
+            dst_d[k] = src_d[j]
+            dst_o[k] = src_o[j]
+            j += 1
+            k += 1
+        }
+        left = right
+    }
+}
+
+fn merge_sort_faces(mut order: [u64], mut depths: [f32], m: u64) {
+    let run: u64 = 16
+    let start: u64 = 0
+    while start < m {
+        let end = std.num.min(start+run,m)
+        insert_sort_faces(mut order,mut depths,start,end)
+        start = end
+    }
+    let tmp_o: [u64; 384] = [0; 384]
+    let tmp_d: [f32; 384] = [0.0; 384]
+    let width = run
+    let in_tmp = false
+    while width < m {
+        if in_tmp {
+            merge_pass(tmp_o,tmp_d,mut order,mut depths,m,width)
+        } else {
+            merge_pass(order,depths,mut tmp_o,mut tmp_d,m,width)
+        }
+        in_tmp = !in_tmp
+        width *= 2
+    }
+    if in_tmp {
+        for i in 0..m {
+            order[i] = tmp_o[i]
+            depths[i] = tmp_d[i]
+        }
+    }
+}
+
+fn sort_faces(mut order: [u64], mut depths: [f32], m: u64) {
+    if m <= 16 {
+        insert_sort_faces(mut order,mut depths,0,m)
+    } else {
+        merge_sort_faces(mut order,mut depths,m)
+    }
+}
+
 fn face_color(points: [f32], a: u64, b: u64, c: u64, light: Ray, rgb: i32,
               ambient: f32, gloss: f32) -> i32 {
     let ux = points[b]-points[a]
@@ -66,12 +181,13 @@ fn face_color(points: [f32], a: u64, b: u64, c: u64, light: Ray, rgb: i32,
 
 fn project_model(code: [f32], mut cursor: MotionCursor, ctx: LayerContext,
                  mut out: [f32], start: u64) -> u64 {
+    if cursor.pos+2 > code.len() { return 0 }
     let n = code[cursor.pos].to_u64()
     let m = code[cursor.pos+1].to_u64()
     cursor.pos += 2
     if n > 256 || m > 384 || start+1+7*m > out.len() { return 0 }
     let params: [f32; 8] = [0.0; 8]
-    for i in 0..8 { params[i] = sample_track(code,mut cursor,out,ctx,0) }
+    for i in 0..8 { params[i] = eval_track(code,mut cursor,out,ctx) }
     let ax = params[0]*std.f32.PI/180.0
     let ay = params[1]*std.f32.PI/180.0
     let sx = std.f32.sin(ax)
@@ -84,9 +200,9 @@ fn project_model(code: [f32], mut cursor: MotionCursor, ctx: LayerContext,
     } else { normalize_ray(params[3],params[4],params[5]) }
     let points: [f32; 768] = [0.0; 768]
     for i in 0..n {
-        let x = sample_track(code,mut cursor,out,ctx,0)
-        let y = sample_track(code,mut cursor,out,ctx,0)
-        let z = sample_track(code,mut cursor,out,ctx,0)
+        let x = eval_track(code,mut cursor,out,ctx)
+        let y = eval_track(code,mut cursor,out,ctx)
+        let z = eval_track(code,mut cursor,out,ctx)
         let depth = y*sx+z*cx
         points[3*i] = x*cy+depth*sy
         points[3*i+1] = y*cx-z*sx
@@ -97,16 +213,10 @@ fn project_model(code: [f32], mut cursor: MotionCursor, ctx: LayerContext,
     let depths: [f32; 384] = [0.0; 384]
     for i in 0..m {
         let p = cursor.pos+4*i
-        let z = points[code[p].to_u64()+2]+points[code[p+1].to_u64()+2]+points[code[p+2].to_u64()+2]
-        let j = i
-        while j > 0 && depths[j-1] > z {
-            depths[j] = depths[j-1]
-            order[j] = order[j-1]
-            j -= 1
-        }
-        depths[j] = z
-        order[j] = p
+        order[i] = p
+        depths[i] = points[code[p].to_u64()+2]+points[code[p+1].to_u64()+2]+points[code[p+2].to_u64()+2]
     }
+    sort_faces(mut order,mut depths,m)
     out[start] = m.to_f32()
     let w = start+1
     for i in 0..m {

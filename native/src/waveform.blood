@@ -279,16 +279,19 @@ fn draw_surface(mut s: [f32], mut out: [f32]) -> i32 {
         let spread = std.num.min(f.height*0.5,r*1.72)
         glow(mut out,0.0,0.0,spread,spread,f.color,0.16+0.09*f.voice)
     }
+    let custom = s[CUSTOM] != 0.0
     let samples: [f32; 27] = [0.0; 27]
-    let params: [f32; 1] = [unit(s[SAMPLE_AGE]/48.0)]
-    let _ = interpolate(params,s[64..91],mut samples)
+    if !custom || (f.open > 0.43 && effect_family(f.effect) >= 0) {
+        let params: [f32; 1] = [unit(s[SAMPLE_AGE]/48.0)]
+        let _ = interpolate(params,s[64..91],mut samples)
+    }
     if s[CUSTOM] == 0.0 {
         if art == 0 { metal_art(mut out,f,r,samples) }
         else if art == 1 { pixel_art(mut out,f,r,samples) }
         else if art == 2 { glass_art(mut out,f,r,samples) }
         else { ruby_art(mut out,f,r,samples) }
+        finish_art(mut out)
     }
-    finish_art(mut out)
     // Declarative layers sit below the fixed accept/cancel affordances.
     emit(mut out,24,0.0,0.0,1.0,1.0,0.0,0,1.0,0.0)
     if f.open > 0.43 {

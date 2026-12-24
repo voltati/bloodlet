@@ -96,6 +96,15 @@ fn sample_track(code: [f32], mut cursor: MotionCursor, s: [f32], context: LayerC
     mix(code[p+5+j],code[p+6+j],f)
 }
 
+fn eval_track(code: [f32], mut cursor: MotionCursor, s: [f32], context: LayerContext) -> f32 {
+    let p = cursor.pos
+    if p+2 <= code.len() && code[p] == 0.0 {
+        cursor.pos = p+2
+        return code[p+1]
+    }
+    sample_track(code,mut cursor,s,context,0)
+}
+
 fn animate_layers(code: [f32], begin_at: u64, limit: u64, parent: LayerContext,
                   mut out: [f32], start: u64, depth: u64) -> u64 {
     let p = begin_at
@@ -114,26 +123,26 @@ fn animate_layers(code: [f32], begin_at: u64, limit: u64, parent: LayerContext,
         tracks += 1
         let state = if phase == 0 { parent } else { phase_context(out,phase,parent) }
         if state.opacity <= 0.0 { p = next; continue }
+        if tracks+2 <= next && code[tracks] == 0.0 && code[tracks+1] <= 0.0 { p = next; continue }
         for i in 0..count {
             if w+12 > out.len() { return 0 }
             let cursor = MotionCursor { pos:tracks }
             let ctx = state
             ctx.phase += i.to_f32()*code[p+3]
             if count > 1 { ctx.index = i.to_f32()/(count-1).to_f32() }
-            out[w] = p.to_f32()
-            for j in 1..=10 {
-                let v = sample_track(code,mut cursor,out,ctx,0)
-                out[w+j] = v
-            }
-            ctx.opacity *= unit(out[w+6])
+            ctx.opacity *= unit(eval_track(code,mut cursor,out,ctx))
             if ctx.opacity <= 0.0 { continue }
-            out[w+3] = std.f32.clamp(out[w+3],0.0,800.0)*0.5
-            out[w+4] = std.f32.clamp(out[w+4],0.0,800.0)*0.5
+            out[w] = p.to_f32()
+            out[w+1] = eval_track(code,mut cursor,out,ctx)
+            out[w+2] = eval_track(code,mut cursor,out,ctx)
+            out[w+3] = std.f32.clamp(eval_track(code,mut cursor,out,ctx),0.0,800.0)*0.5
+            out[w+4] = std.f32.clamp(eval_track(code,mut cursor,out,ctx),0.0,800.0)*0.5
+            out[w+5] = eval_track(code,mut cursor,out,ctx)
             out[w+6] = std.f32.round(255.0*ctx.opacity)
-            out[w+7] = std.f32.clamp(out[w+7],0.0,80.0)
-            out[w+8] = std.num.max(0.0,out[w+8])
-            out[w+9] = std.f32.clamp(out[w+9],-3.0,3.0)
-            out[w+10] = std.f32.clamp(out[w+10],-3.0,3.0)
+            out[w+7] = std.f32.clamp(eval_track(code,mut cursor,out,ctx),0.0,80.0)
+            out[w+8] = std.num.max(0.0,eval_track(code,mut cursor,out,ctx))
+            out[w+9] = std.f32.clamp(eval_track(code,mut cursor,out,ctx),-3.0,3.0)
+            out[w+10] = std.f32.clamp(eval_track(code,mut cursor,out,ctx),-3.0,3.0)
             w += 11
             if kind == 7 {
                 w = animate_layers(code,child,next,ctx,mut out,w,depth+1)
@@ -144,22 +153,32 @@ fn animate_layers(code: [f32], begin_at: u64, limit: u64, parent: LayerContext,
                 w = project_model(code,mut cursor,ctx,mut out,w)
                 if w == 0 { return 0 }
             } else if kind == 6 {
-                let n = code[cursor.pos].to_u64()
-                if n > 128 { return 0 }
-                cursor.pos += 1
-                out[w] = n.to_f32()
-                w += 1
-                for j in 0..n {
-                    let op = code[cursor.pos].to_i32()
+                if cursor.pos >= next { return 0 }
+                let head = code[cursor.pos]
+                if head < 0.0 {
+                    let len = (-head).to_u64()
+                    if len == 0 || cursor.pos+1+len > next || w+len > out.len() { return 0 }
+                    let src = cursor.pos+1
+                    for j in 0..len { out[w+j] = code[src+j] }
+                    w += len
+                } else {
+                    let n = head.to_u64()
+                    if n > 128 { return 0 }
                     cursor.pos += 1
-                    let argc: u64 = match op { 2 => 4, 3 => 6, 4 => 0, _ => 2 }
-                    if w+argc+1 > out.len() { return 0 }
-                    out[w] = op.to_f32()
+                    out[w] = n.to_f32()
                     w += 1
-                    for k in 0..argc {
-                        let coord = sample_track(code,mut cursor,out,ctx,0)
-                        out[w] = coord
+                    for j in 0..n {
+                        let op = code[cursor.pos].to_i32()
+                        cursor.pos += 1
+                        let argc: u64 = match op { 2 => 4, 3 => 6, 4 => 0, _ => 2 }
+                        if w+argc+1 > out.len() { return 0 }
+                        out[w] = op.to_f32()
                         w += 1
+                        for k in 0..argc {
+                            let coord = eval_track(code,mut cursor,out,ctx)
+                            out[w] = coord
+                            w += 1
+                        }
                     }
                 }
             }
