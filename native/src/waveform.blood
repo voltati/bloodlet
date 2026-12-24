@@ -279,7 +279,7 @@ fn draw_surface(mut s: [f32], mut out: [f32]) -> i32 {
         let spread = std.num.min(f.height*0.5,r*1.72)
         glow(mut out,0.0,0.0,spread,spread,f.color,0.16+0.09*f.voice)
     }
-    let custom = s[CUSTOM] == 1.0
+    let custom = s[CUSTOM] != 0.0
     let samples: [f32; 27] = [0.0; 27]
     if !custom || (f.open > 0.43 && effect_family(f.effect) >= 0) {
         let params: [f32; 1] = [unit(s[SAMPLE_AGE]/48.0)]
