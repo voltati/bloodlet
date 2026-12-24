@@ -253,23 +253,12 @@ fn theme_filename(name: str, mut bytes: std.bytes.Bytes) {
     bytes.push_str(".goccia")
 }
 
-const EDITOR_MATERIALS: [str; 5] = ["Liquid Metal","Pixel","Liquid Glass","Sangue","Personalizzato"]
-const EDITOR_EFFECTS: [str; 13] = ["Pioggia","Cerchi","Orbita","Mercurio","Prisma","Matrice","Nessuno","Magnete","Elica","Aurora","Bolle","Cometa","Scintille"]
-const EDITOR_CURVES: [str; 4] = ["Naturale","Lineare","Morbida","Scattante"]
-const EDITOR_TITLES: [str; 16] = [
-    "Velocità generale","Dimensione a riposo","Risposta alla voce","Compressione",
-    "Apertura","Chiusura","Comparsa","Scomparsa","Inerzia della voce","Pressione",
-    "Trascrizione","Annullamento","Ingresso in ascolto","Uscita dall’ascolto",
-    "Velocità in ascolto","Velocità a riposo"
-]
-const EDITOR_INHERITED: [str; 4] = ["Generale","Generale","Predefinita","Predefinita"]
-
 // Find the displayed effect at a menu offset without allocating a list.
 fn editor_effect_at(pixel: bool, index: i32) -> i32 {
     if index < 0 { return -1 }
     let shown: i32 = 0
     for id in 0..13 {
-        if pixel || !pixel_effect(id.to_i32()) {
+        if editor_effect_shown(pixel,id.to_i32()) {
             if shown == index { return id.to_i32() }
             shown += 1
         }
@@ -291,7 +280,7 @@ fn editor_options(raw: str, floating: bool, mut bytes: std.bytes.Bytes) fails { 
     let pixel = code[ART] == 1.0
     let shown: u64 = 0
     for id in 0..EDITOR_EFFECTS.len() {
-        if !pixel && pixel_effect(id.to_i32()) { continue }
+        if !editor_effect_shown(pixel,id.to_i32()) { continue }
         if shown > 0 { bytes.push_byte('|') }
         bytes.push_str(EDITOR_EFFECTS[id])
         shown += 1
@@ -299,7 +288,7 @@ fn editor_options(raw: str, floating: bool, mut bytes: std.bytes.Bytes) fails { 
     bytes.push_byte(0)
     for i in 0..EDITOR_TITLES.len() {
         if i > 0 { bytes.push_byte('|') }
-        if floating || (i != 6 && i != 7) { bytes.push_str(EDITOR_TITLES[i]) }
+        if floating || !theme_title_hidden_on_home(i) { bytes.push_str(EDITOR_TITLES[i]) }
     }
     bytes.push_byte(0)
     append_column(mut bytes,if code[BACKDROP] == 1.0 { "Attivo" } else { "Disattivato" })
@@ -307,18 +296,14 @@ fn editor_options(raw: str, floating: bool, mut bytes: std.bytes.Bytes) fails { 
     let count: u64 = if floating { 4 } else { 2 }
     for i in 0..count {
         if i > 0 { bytes.push_byte('|') }
-        let curve = code[116+2*i]
-        let selected = (if curve > 0.0 { 5.0 } else if curve == 0.0 { 4.0 } else { -1.0-curve }).to_u64()
+        let selected = theme_curve_choice(code[116+2*i]).to_u64()
         if selected < 4 { bytes.push_str(EDITOR_CURVES[selected]) }
         else if selected == 4 { bytes.push_str(EDITOR_INHERITED[i]) }
         else { bytes.push_str("Bézier") }
     }
     for i in 0..count {
         bytes.push_byte(0)
-        for j in 0..EDITOR_CURVES.len() {
-            if j > 0 { bytes.push_byte('|') }
-            bytes.push_str(EDITOR_CURVES[j])
-        }
+        append_choices(mut bytes,EDITOR_CURVES,'|')
         bytes.push_byte('|')
         bytes.push_str(EDITOR_INHERITED[i])
     }
