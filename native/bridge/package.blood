@@ -1,0 +1,8 @@
+Package {
+    name: "goccia_jni"
+    version: "1.5.0"
+    ffi: Ffi {
+        symbols: ["Java_it_goccia_voce_*", "goccia_*", "@indirect"]
+        common: Link { lib_dirs: ["lib"], libs: ["goccia_audio"] }
+    }
+}

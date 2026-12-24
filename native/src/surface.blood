@@ -1,0 +1,414 @@
+namespace goccia_audio
+
+// Each button owns a surface. Layout, time and input are in dp and ms.
+// The first 64 slots hold animation state, 64..91 the meter history,
+// 128.. the immutable vertex table. The output mesh follows the draw list.
+const ART: u64 = 0
+const FINISH: u64 = 1
+const STAGE: u64 = 2
+const MINI: u64 = 3
+const W: u64 = 4
+const H: u64 = 5
+const TIME: u64 = 6
+const DT: u64 = 7
+const MOVING: u64 = 8
+const LEVEL: u64 = 9
+const ANCHOR: u64 = 10
+const PRESSED: u64 = 11
+const HOLDING: u64 = 12
+const DISCARDING: u64 = 13
+const PRESENCE: u64 = 14
+const OPEN: u64 = 15
+const PRESS: u64 = 16
+const VOICE: u64 = 17
+const FADE: u64 = 18
+const ALERT: u64 = 19
+const SAMPLE_AGE: u64 = 20
+const MORPH_AGE: u64 = 21
+const MORPH_START: u64 = 22
+const OLD_PHASE: u64 = 23
+const COLOR_FROM: u64 = 24
+const COLOR_TO: u64 = 25
+const COLOR_AGE: u64 = 26
+const TINTED: u64 = 27
+const REVEAL: u64 = 28
+const REVEAL_AGE: u64 = 29
+const REVEAL_START: u64 = 30
+const REDRAW: u64 = 31
+const LAST_FRAME: u64 = 56
+const CLOCK_STARTED: u64 = 57
+const COLLAPSED: u64 = 58
+const EFFECT: u64 = 59
+const HOLD_MIX: u64 = 60
+const ACTIVE_MS: u64 = 61
+const THEME_SLOT: u64 = 62
+const SLOT_COUNT: u64 = 63
+// Optional surface configuration, separate from the page state and meter.
+const OPEN_MS: u64 = 91
+const CLOSE_MS: u64 = 92
+const SHOW_MS: u64 = 93
+const HIDE_MS: u64 = 94
+const TEMPO: u64 = 95
+const SIZE_FACTOR: u64 = 96
+const VOICE_GAIN: u64 = 97
+const PRESS_DEPTH: u64 = 98
+const ACCENT: u64 = 99
+const CUSTOM: u64 = 100
+const BACKDROP: u64 = 101
+const CURVE: u64 = 102
+const PLAYHEAD: u64 = 103
+const VOICE_MS: u64 = 104
+const PRESS_MS: u64 = 105
+const DECODE_MS: u64 = 106
+const CANCEL_MS: u64 = 107
+const LAYER_CLOCK: u64 = 108
+const STAGE_CLOCK: u64 = 110
+const LISTEN_MIX: u64 = 111
+const RELEASE_AGE: u64 = 112
+const RELEASE_MS: u64 = 113
+const RELEASE_ACTIVE: u64 = 114
+const LISTEN_IN: u64 = 124
+const LISTEN_OUT: u64 = 125
+const LIVE_RATE: u64 = 126
+const IDLE_RATE: u64 = 127
+
+fn frame_clock(mut s: [f32]) {
+    // The host supplies uptime modulo one minute, exactly representable
+    // even on devices which have been running for weeks.
+    if s[CLOCK_STARTED] == 1.0 {
+        let delta = elapsed_ms(s[LAST_FRAME],s[TIME])
+        s[DT] = std.f32.clamp(delta,1.0,60.0)
+    } else {
+        s[CLOCK_STARTED] = 1.0
+        s[DT] = 60.0
+    }
+    s[LAST_FRAME] = s[TIME]
+}
+
+@derive(Copy)
+struct Frame {
+    mini: bool
+    width: f32
+    size: f32
+    cap: f32
+    travel: f32
+    open: f32
+    time: f32
+    voice: f32
+    cancel: f32
+    decode: f32
+    color: i32
+    height: f32
+    held: f32
+    effect: i32
+    elapsed: f32
+}
+
+fn pill(s: [f32]) -> f32 {
+    let limit: f32 = if s[MINI] == 1.0 { 261.0 } else { 298.0 }
+    std.num.max(60.0,std.num.min(limit,s[W]-16.0))
+}
+
+// Size the artwork independently of the two targets either side of it.
+// The same envelope is used by touch, editor preview and real recording.
+fn art_radius(s: [f32]) -> f32 {
+    let mini = s[MINI] == 1.0
+    let full = if mini { 31.0*s[H]/BASE_BUBBLE } else {
+        std.num.min(116.0,std.num.min(s[H]*0.435,s[W]*0.31))
+    }
+    let scale = if s.len() > SIZE_FACTOR && s[OPEN_MS] > 0.0 { s[SIZE_FACTOR] } else { 1.0 }
+    let idle = full*0.68*scale
+    let room = if mini || s[HOLD_MIX] == 1.0 { full }
+        else { std.num.min(full,pill(s)*0.5-57.0) }
+    let power = 0.93+0.07*unit(s[VOICE])
+    mix(idle,std.num.max(idle,room*power),s[OPEN])
+}
+
+fn cells(s: [f32]) -> u64 {
+    if s[MINI] == 1.0 { 32 } else { 40 }
+}
+
+fn surface_color(s: [f32]) -> i32 {
+    if s[OPEN_MS] > 0.0 { return s[ACCENT].to_i32() }
+    if s[ART] == 3.0 { return 0xff405d }
+    tint(s[FINISH].to_i32())
+}
+
+fn initialise(mut s: [f32]) {
+    s[PRESS] = 1.0
+    s[PRESENCE] = 1.0
+    s[REVEAL] = 1.0
+    s[REVEAL_START] = 1.0
+    let color = surface_color(s).to_f32()
+    s[COLOR_FROM] = color
+    s[COLOR_TO] = color
+    s[TINTED] = color
+    let n = cells(s)
+    for row in 0..=n {
+        let y = (row.to_f32()/n.to_f32()-0.5)*2.32
+        for col in 0..=n {
+            let x = (col.to_f32()/n.to_f32()-0.5)*2.32
+            let a = std.f32.atan2(y,x)
+            let edge = 0.051*std.f32.sin(3.0*a+0.9)+0.029*std.f32.cos(4.0*a-1.0)
+                - 0.013*std.f32.sin(5.0*a+2.0)
+            let k = 1.0/(1.0+edge*(x*x+y*y))
+            let p = 128+4*(row*(n+1)+col)
+            s[p] = x*k
+            s[p+1] = y*k
+            s[p+2] = std.f32.sin(std.f32.clamp(x*k/0.52,-1.0,1.0)*std.f32.PI*0.5)
+            s[p+3] = std.f32.sin(x*k*4.8+y*2.7)
+        }
+    }
+}
+
+fn bezier(t: f32, a: f32, b: f32) -> f32 {
+    let z = 1.0-t
+    3.0*z*z*t*a+3.0*z*t*t*b+t*t*t
+}
+
+fn ease(t: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    if t >= 1.0 { return 1.0 }
+    if t <= 0.0 { return 0.0 }
+    let low: f32 = 0.0
+    let high: f32 = 1.0
+    for i in 0..12 {
+        let mid = (low+high)*0.5
+        if bezier(mid,ax,bx) < t { low = mid } else { high = mid }
+    }
+    bezier((low+high)*0.5,ay,by)
+}
+
+fn phase_ease(s: [f32], key: u64, t: f32, base: f32) -> f32 {
+    let curve = s[key]
+    if curve > 0.0 {
+        let a = curve.to_i32()-1
+        let b = s[key+1].to_i32()-1
+        return ease(t,(a/1001).to_f32()*0.001,(a%1001).to_f32()*0.001,
+                    (b/1001).to_f32()*0.001,(b%1001).to_f32()*0.001)
+    }
+    let id = if curve == 0.0 { base } else { -curve-1.0 }
+    if id == 1.0 { return unit(t) }
+    if id == 2.0 { return smooth(t) }
+    if id == 3.0 { return ease(t,0.16,0.9,0.28,1.0) }
+    -1.0
+}
+
+fn morph(s: [f32], closing: bool, elapsed: f32) -> f32 {
+    let style = s[ART].to_i32()
+    let duration = if closing { s[CLOSE_MS] } else { s[OPEN_MS] }
+    let t = if duration > 0.0 { unit(elapsed/duration) } else { unit(elapsed/450.0) }
+    let custom = phase_ease(s,if closing { 118 } else { 116 },t,s[CURVE])
+    if custom >= 0.0 { return custom }
+    if style == 1 { return t }
+    if style == 2 {
+        if closing { return ease(t,0.51,0.02,0.55,1.0) }
+        return ease(t,0.2,0.74,0.25,1.0)
+    }
+    if style == 3 {
+        if closing { return ease(t,0.4,0.0,0.28,1.0) }
+        return ease(t,0.38,0.0,0.22,1.0)
+    }
+    if closing { return ease(t,0.38,0.06,0.26,1.0) }
+    ease(t,0.31,0.08,0.18,1.0)
+}
+
+fn setting(s: [f32], key: u64, fallback: f32) -> f32 {
+    if s[OPEN_MS] > 0.0 { return s[key] }
+    fallback
+}
+
+fn transition(mut s: [f32]) {
+    let dt = if s[MOVING] == 0.0 { 10000.0 } else { std.f32.clamp(s[DT],1.0,60.0) }
+    if s[STAGE] != s[OLD_PHASE] {
+        s[STAGE_CLOCK] = 0.0
+        if s[OLD_PHASE] == LISTENING {
+            s[RELEASE_AGE] = 0.0
+            s[RELEASE_ACTIVE] = 1.0
+        }
+        if s[STAGE] == LISTENING {
+            s[RELEASE_ACTIVE] = 0.0
+            s[ACTIVE_MS] = 0.0
+            s[ALERT] = 0.0
+            s[DISCARDING] = 0.0
+            for i in 64..91 { s[i] = 0.0 }
+        }
+        if s[STAGE] != DECODING {
+            s[MORPH_START] = s[OPEN]
+            s[MORPH_AGE] = 0.0
+        }
+        s[OLD_PHASE] = s[STAGE]
+    }
+    s[MORPH_AGE] += dt
+    s[RELEASE_AGE] += dt
+    if s[RELEASE_AGE] >= s[RELEASE_MS] { s[RELEASE_ACTIVE] = 0.0 }
+    let active = s[STAGE] == LISTENING
+    let fade = if active { dt/setting(s,LISTEN_IN,120.0) } else { -dt/setting(s,LISTEN_OUT,180.0) }
+    s[LISTEN_MIX] = unit(s[LISTEN_MIX]+fade)
+    let rate = mix(setting(s,IDLE_RATE,1.0),setting(s,LIVE_RATE,1.0),smooth(s[LISTEN_MIX]))
+    let step = s[DT]*s[MOVING]*setting(s,TEMPO,1.0)*rate
+    s[STAGE_CLOCK] += step
+    s[ACTIVE_MS] += step
+    s[PLAYHEAD] += step
+    s[LAYER_CLOCK] += step
+    if s[PLAYHEAD] >= 60000.0 { s[PLAYHEAD] -= 60000.0 }
+    let closing = s[STAGE] == IDLE
+    let progress = morph(s,closing,s[MORPH_AGE])
+    let goal: f32 = if closing { 0.0 } else { 1.0 }
+    s[OPEN] = mix(s[MORPH_START],goal,progress)
+    s[COLLAPSED] = if closing && s[OPEN] == 0.0 { 1.0 } else { 0.0 }
+    // Let the surface return to its anchor before the window shrinks.
+    if s[REVEAL] == 1.0 || s[COLLAPSED] == 1.0 { s[REVEAL_AGE] += dt }
+    let appearing = s[REVEAL] == 1.0
+    let duration = if appearing { setting(s,SHOW_MS,395.0) } else { setting(s,HIDE_MS,265.0) }
+    let u = unit(s[REVEAL_AGE]/duration)
+    let show = phase_ease(s,if appearing { 120 } else { 122 },u,0.0)
+    if show < 0.0 {
+        show = if appearing { ease(u,0.23,0.46,0.24,1.0) } else { ease(u,0.44,0.0,0.64,1.0) }
+    }
+    s[PRESENCE] = mix(s[REVEAL_START],s[REVEAL],show)
+    let target = surface_color(s).to_f32()
+    if s[COLOR_TO] != target {
+        s[COLOR_FROM] = s[TINTED]
+        s[COLOR_TO] = target
+        s[COLOR_AGE] = 0.0
+    }
+    s[COLOR_AGE] += dt
+    let rgb = blend(s[COLOR_FROM].to_i32(),target.to_i32(),smooth(s[COLOR_AGE]/260.0))
+    s[TINTED] = rgb.to_f32()
+    let press = 1.0-setting(s,PRESS_DEPTH,0.08)*s[PRESSED]*(1.0-s[HOLDING])
+    let decode: f32 = if s[STAGE] == DECODING { 1.0 } else { 0.0 }
+    s[PRESS] = mix(press,s[PRESS],std.f32.exp(-dt/setting(s,PRESS_MS,48.0)))
+    if s[STAGE] == LISTENING { s[HOLD_MIX] = s[HOLDING] }
+    s[FADE] = mix(decode,s[FADE],std.f32.exp(-dt/setting(s,DECODE_MS,65.0)))
+    s[VOICE] = mix(std.f32.sqrt(s[LEVEL]),s[VOICE],std.f32.exp(-dt/setting(s,VOICE_MS,86.0)))
+    s[ALERT] = mix(s[DISCARDING],s[ALERT],std.f32.exp(-dt/setting(s,CANCEL_MS,58.0)))
+    advance_meter(mut s)
+    let resting = closing && s[OPEN] == 0.0 && std.f32.abs(s[PRESS]-1.0) < 0.001
+        && s[PRESENCE] == 1.0 && s[COLOR_AGE] >= 260.0
+    s[REDRAW] = if s[MOVING] == 0.0 && s[STAGE] != LISTENING { -1.0 }
+        else if resting && s[ART] != 3.0 { 32.0 } else { 0.0 }
+    settle_style(mut s)
+}
+
+fn frame(s: [f32]) -> Frame {
+    let mini = s[MINI] == 1.0
+    let cap: f32 = if mini { 30.0 } else { 34.0 }
+    let open = s[OPEN]
+    let size = if mini { 60.0 } else { std.num.min(s[H]*0.81,s[W]*0.66) }
+    let cancel = smooth(s[ALERT])*smooth((open-0.45)/0.48)
+    Frame {
+        mini,
+        width: s[W],
+        size: size*setting(s,SIZE_FACTOR,1.0),
+        cap,
+        travel: (pill(s)*0.5-cap)*open,
+        open,
+        time: s[PLAYHEAD]*std.f32.PI/5000.0,
+        voice: s[VOICE],
+        cancel,
+        decode: s[FADE],
+        color: blend(s[TINTED].to_i32(),RED,cancel),
+        height: s[H],
+        held: s[HOLD_MIX],
+        effect: s[EFFECT].to_i32(),
+        elapsed: s[ACTIVE_MS]*0.001
+    }
+}
+
+fn transform(mut out: [f32], s: [f32], f: Frame, progress: f32) {
+    let v = s[PRESENCE]
+    let press = s[PRESS]
+    // Keep hold-to-speak under the thumb. In tap mode the centre needs room
+    // for the two separate actions, including when anchored at the edge.
+    let pinned = if s[CUSTOM] == 0.0 || f.effect == 6 { f.held } else { 0.0 }
+    let x = f.width*0.5+s[ANCHOR]*(1.0-progress*(1.0-pinned))
+    let y = s[H]*0.5
+    let sx = press
+    let sy = press
+    if s[ART] == 1.0 {
+        sx *= smooth(v)
+        sy *= smooth(v)
+    } else if s[ART] == 3.0 {
+        let stretch = 0.17*std.f32.sin(std.f32.PI*v)
+        sx *= v*(1.0-stretch)
+        sy *= v*(1.0+stretch)
+    } else if s[ART] == 2.0 {
+        let pulse = 0.095*std.f32.sin(std.f32.PI*v*3.0)*std.f32.sin(std.f32.PI*v)
+        sx *= unit(v)*(1.0+pulse)
+        sy *= unit(v)*(1.0-pulse)
+    } else {
+        let stretch = 0.14*std.f32.sin(2.0*std.f32.PI*v)
+        sx *= std.f32.clamp(v,0.0,1.06)*(1.0-stretch)
+        sy *= std.f32.clamp(v,0.0,1.06)*(1.0+stretch)
+    }
+    emit(mut out,17,x+s[SWIPE],y+s[PREVIEW_DY],sx*s[PREVIEW_SIZE],sy*s[PREVIEW_SIZE],0.0,0,1.0,0.0)
+    if f.mini {
+        let shadow = 33.0*s[H]/BASE_BUBBLE
+        glow(mut out,0.0,1.0,shadow,shadow,0,0.48)
+    }
+}
+
+fn ambience(mut out: [f32], f: Frame, art: i32) {
+    if f.mini { return }
+    let z = 1.0-f.open
+    let r = f.size*0.5
+    let t = f.time
+    let color = if art == 3 { 0xef002d } else { f.color }
+    glow(mut out,0.0,0.0,f.width*0.53,f.height*0.5,color,0.12+0.22*z)
+    if z <= 0.0 { return }
+    if art == 0 {
+        for i in 0..3 {
+            let d = i.to_f32()
+            let a = -21.0+d*5.0+4.0*std.f32.sin(t)
+            let length = std.num.min(r*(1.46+d*0.11),f.width*(0.39+d*0.045))
+            orbit(mut out,0.0,0.0,length,r*(0.48+d*0.07),a,0.85,color,z*(0.46-0.15*d))
+        }
+    } else if art == 1 {
+        for i in 0..23 {
+            let x = (i.to_f32()-11.0)*f.width*0.041
+            for j in 0..11 {
+                let y = (j.to_f32()-5.0)*f.height*0.083
+                let d = sq(x/f.width)+sq(y/f.height)
+                let light = (1.0-smooth(d*3.4))*(0.25+0.16*std.f32.cos(d*53.0-3.0*t))
+                dot(mut out,x,y,1.15,color,light*z)
+            }
+        }
+    } else if art == 3 {
+        for i in 0..3 {
+            let d = i.to_f32()
+            let sweep = 0.04*std.f32.sin(2.0*t-d)
+            orbit(mut out,0.0,r*0.87,r*(0.72+0.32*d+sweep),r*(0.084+0.049*d),0.0,
+                  0.9,color,z*(0.45-0.14*d))
+        }
+        glow(mut out,0.0,r*0.88,r*1.1,r*0.14,color,0.52*z)
+    }
+}
+
+fn chrome(mut out: [f32], s: [f32], f: Frame) {
+    let z = 1.0-f.open
+    let t = f.time
+    let n = cells(s)
+    if !f.mini && z > 0.0 {
+        let size = f.size*z
+        let dy = std.f32.sin(t)*z
+        emit(mut out,9,-size*0.515,-size*0.255+7.0*dy,size*0.115,140.0,0.0,f.color,1.0,0.0)
+        emit(mut out,9,size*0.49,size*0.286-6.0*dy,size*0.082,45.0,0.0,f.color,1.0,0.0)
+        emit(mut out,9,size*0.59,-size*0.37+4.0*dy,size*0.055,65.0,0.0,f.color,1.0,0.0)
+    }
+    let tension = std.f32.sin(std.f32.PI*f.open)
+    let twist = (-0.28+0.087*std.f32.sin(t))*z
+    let ripple = 1.4*std.f32.sin(2.0*t)+1.2*f.voice
+    let neck = f.cap*(0.27*tension+0.09*f.open)
+    let drift = if f.mini { 0.0 } else { 3.2*std.f32.sin(2.0*t) }
+    let p: [f32; 13] = [
+        n.to_f32(),t,f.size,f.open,std.f32.cos(twist),std.f32.sin(twist),
+        f.cap,tension,ripple,f.voice,f.travel,neck,drift
+    ]
+    let offset: u64 = 8000
+    let end = out.len()
+    let ok = deform(p,s[128..s.len()],mut out[offset..end])
+    if ok == 1 {
+        emit(mut out,8,n.to_f32(),offset.to_f32(),0.0,0.0,0.0,f.color,1.0,0.0)
+    }
+}
+

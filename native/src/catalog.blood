@@ -1,0 +1,132 @@
+namespace goccia_audio
+
+// Several launcher activities may refer to a single application. Keep
+// just one row for that package. Disambiguate identically named apps.
+struct AppEntry {
+    name: str
+    package: str
+    key: str
+    lookup: str
+}
+
+fn display_name(name: str, id: str) -> str {
+    let clean = std.bytes.Bytes.with_capacity(name.len())
+    let pending = false
+    for c in name.chars() {
+        if c <= 32 || c == 0xa0 || c == 0x2028 || c == 0x2029 {
+            pending = !clean.is_empty()
+            continue
+        }
+        // Avoid invisible overrides that change how the ID is displayed.
+        if c >= 0x202a && c <= 0x202e { continue }
+        if c >= 0x2066 && c <= 0x2069 { continue }
+        if pending { clean.push_byte(32) }
+        let _ = clean.push_scalar(c)
+        pending = false
+    }
+    if clean.is_empty() { return id.clone() }
+    std.text.from_utf8_lossy(clean)
+}
+
+fn order_apps(a: AppEntry, b: AppEntry) -> std.Ordering {
+    if a.key == b.key { return std.text.cmp(a.package,b.package) }
+    std.text.cmp(a.key,b.key)
+}
+
+fn read_apps(raw: str, own_id: str) -> Vec<AppEntry> {
+    let fields = raw.split("\0")
+    let rows = Vec.with_capacity<AppEntry>(fields.len()/2)
+    let seen = std.Set.new<str>()
+    for i in 0..(fields.len()/2) {
+        let package = fields[2*i+1].clone()
+        if package.is_empty() || package == own_id { continue }
+        if !seen.insert(package.clone()) { continue }
+        let name = display_name(fields[2*i],package)
+        let key = searchable(name)
+        let lookup = searchable(package)
+        rows.push(AppEntry { name,package,key,lookup })
+    }
+    rows.sort_by(order_apps)
+    rows
+}
+
+fn catalog(raw: str, own_id: str, mut bytes: std.bytes.Bytes) {
+    let rows = read_apps(raw,own_id)
+    for i in 0..rows.len() {
+        let item = rows[i]
+        let same_before = i > 0 && rows[i-1].key == item.key
+        let same_after = i+1 < rows.len() && rows[i+1].key == item.key
+        bytes.push_str(item.name)
+        if same_before || same_after {
+            bytes.push_str(" · ")
+            bytes.push_str(item.package)
+        }
+        bytes.push_byte(0)
+        append_column(mut bytes,item.package)
+        append_column(mut bytes,item.key)
+        append_column(mut bytes,item.lookup)
+    }
+}
+
+fn selection_set(raw: Vec<str>) -> std.Set<str> {
+    let selected = std.Set.new<str>()
+    for i in 1..raw.len() {
+        if raw[i].is_empty() { continue }
+        let _ = selected.insert(raw[i].clone())
+    }
+    selected
+}
+
+// Search indexed keys. Return only the visible rows with their selection
+// state so the UI can always refer to the displayed order by row number.
+fn search_apps(raw: str, term: str, mut bytes: std.bytes.Bytes) {
+    let request = term.split("\0")
+    let chosen = selection_set(request)
+    let query = searchable(request[0])
+    let terms = query.split(" ")
+    let fields = raw.split("\0")
+    let count = fields.len()/4
+    let scores = Vec.with_capacity<u64>(count)
+    for i in 0..count {
+        let title = fields[4*i+2]
+        let id = fields[4*i+3]
+        scores.push(relevance(title,id,query,terms))
+    }
+    for score in 0..5 {
+        for i in 0..count {
+            if scores[i] != score { continue }
+            let package = fields[4*i+1]
+            append_column(mut bytes,package)
+            append_column(mut bytes,fields[4*i])
+            if chosen.contains(package) { bytes.push_byte('1') }
+            else { bytes.push_byte('0') }
+            bytes.push_byte(0)
+        }
+        if query.is_empty() { break }
+    }
+}
+
+fn toggle_package(raw: str, id: str, mode: i32, mut bytes: std.bytes.Bytes) {
+    let change = (mode == 1 || mode == 2) && !id.is_empty()
+    let add = change
+    for package in raw.split("\0") {
+        if package.is_empty() { continue }
+        if change && package == id {
+            add = false
+            continue
+        }
+        append_column(mut bytes,package)
+    }
+    if add { append_column(mut bytes,id) }
+}
+
+test "launcher aliases and identical labels remain unambiguous" {
+    let raw = "Mail\0b.app\0Posta\0b.app\0Mail\0a.app\0Goccia\0me"
+    let bytes = std.bytes.Bytes.new()
+    catalog(raw,"me",mut bytes)
+    let out = std.bytes.Bytes.new()
+    search_apps(bytes.to_str()?,"mail\0b.app",mut out)
+    let values = out.to_str()?.split("\0")
+    assert values[0] == "a.app" && values[1] == "Mail · a.app"
+    assert values[2] == "0" && values[5] == "1"
+}

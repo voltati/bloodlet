@@ -1,0 +1,160 @@
+namespace goccia_audio
+
+// Stable command numbers across the JNI boundary. The ABI is checked in
+// one place before any operation gets a slice; the hot path never allocates.
+const DRAW_PAGE: i32 = 0
+const INIT_BUTTON: i32 = -1
+const PAINT_BUTTON: i32 = -2
+const POINTER_DOWN: i32 = -3
+const POINTER_UP: i32 = -4
+const POINTER_MOVE: i32 = -5
+const POINTER_CANCEL: i32 = -6
+const LONG_PRESS: i32 = -7
+const ACCESSIBLE_CLICK: i32 = -8
+const REVEAL_BUTTON: i32 = -9
+const LOAD_SETTINGS: i32 = -10
+const INIT_CAPTURE: i32 = -16
+const END_CAPTURE: i32 = -17
+const CONFIGURE_MODEL: i32 = -18
+const UNLOAD_AFTER: i32 = -19
+const BEGIN_SESSION: i32 = -20
+const FINISH_SESSION: i32 = -21
+const VALIDATE_FIELD: i32 = -22
+const VALIDATE_CONNECTION: i32 = -23
+const VALIDATE_SELECTION: i32 = -24
+const PLAN_INSERT: i32 = -25
+const KEYBOARD_EDGE: i32 = -26
+const POSITION_WINDOW: i32 = -27
+const DRAG_WINDOW: i32 = -28
+const SERVICE_UPDATE: i32 = -29
+const CHROME_FILTER: i32 = -30
+const PRELOAD_MODEL: i32 = -46
+const HIDE_BUTTON: i32 = -47
+
+fn valid_state(s: [f32]) -> bool {
+    if s.len() < 64 { return false }
+    if s[STYLE] < 0.0 || s[STYLE] > 3.0 { return false }
+    if s[COLOR] < 0.0 || s[COLOR] > 5.0 { return false }
+    if s[MODEL] != 0.0 && s[MODEL] != 1.0 && s[MODEL] != 2.0 && s[MODEL] != 3.0 { return false }
+    if s[PAGE] < HOME || s[PAGE] > CREDITS { return false }
+    if s[PHASE] < IDLE || s[PHASE] > DECODING { return false }
+    if s[MODE] < 0.0 || s[MODE] > 2.0 { return false }
+    if s[NOTES] < 0.0 || s[NOTES] > 50.0 { return false }
+    if s[APPS] < 0.0 || s[APPS] > (s.len()-64).to_f32() { return false }
+    true
+}
+
+fn valid_button(s: [f32]) -> bool {
+    if s.len() < 128 { return false }
+    if s[ART] < 0.0 || s[ART] > 3.0 { return false }
+    if s[LEVEL] < 0.0 || s[LEVEL] > 1.0 { return false }
+    let side = cells(s)+1
+    s.len() >= 128+4*side*side
+}
+
+fn required_input(op: i32) -> u64 {
+    match op {
+        INIT_CAPTURE => 16,
+        END_CAPTURE => 16,
+        CONFIGURE_MODEL => 13,
+        PRELOAD_MODEL => 5,
+        UNLOAD_AFTER => 5,
+        BEGIN_SESSION => 64,
+        FINISH_SESSION => QUEUE_SIZE,
+        VALIDATE_FIELD => 8,
+        VALIDATE_CONNECTION => 4,
+        VALIDATE_SELECTION => 6,
+        PLAN_INSERT => 15,
+        KEYBOARD_EDGE => 4,
+        POSITION_WINDOW => 64,
+        DRAG_WINDOW => 64,
+        SERVICE_UPDATE => 64,
+        CHROME_FILTER => 1,
+        REFLOW => 64,
+        _ => 0
+    }
+}
+
+fn required_output(op: i32) -> u64 {
+    match op {
+        BEGIN_SESSION => QUEUE_SIZE,
+        POSITION_WINDOW => 21,
+        DRAG_WINDOW => 21,
+        SERVICE_UPDATE => 5,
+        CHROME_FILTER => 20,
+        _ => 0
+    }
+}
+
+fn invoke(op: i32, mut state: [f32], mut buffer: [f32]) -> i32 {
+    if op == RESTORE_IMPORT {
+        if state.len() < 64 || buffer.is_empty() { return -1 }
+        restore_import(mut state,buffer[0])
+        return 0
+    }
+    if op <= HOST_ACTION && op >= HOST_ARCHIVE {
+        return host_policy(op,mut state,mut buffer)
+    }
+    if op == -48 { return load_theme(state,mut buffer) }
+    if op == -49 { return render_theme(state,mut buffer) }
+    if op == -50 { return theme_preview(mut state) }
+    if op == -51 { return theme_controls(state,mut buffer) }
+    if op == -52 { return sync_theme(mut state,buffer) }
+    if op > 0 {
+        if !valid_state(state) { return IGNORE }
+        return dispatch(mut state,op)
+    }
+    if op == DRAW_PAGE {
+        if !valid_state(state) || state[WIDTH] <= 0.0 || state[HEIGHT] <= 0.0 { return -1 }
+        if buffer.len() < 16384+state[APPS].to_u64()*102 { return -1 }
+        let _ = screen(state,mut buffer)
+        return arrange_widgets(mut state,mut buffer)
+    }
+    if op == INIT_BUTTON || op == PAINT_BUTTON {
+        if !valid_button(state) { return -1 }
+        if op == INIT_BUTTON {
+            initialise(mut state)
+            return 0
+        }
+        if buffer.len() < 12000 { return -1 }
+        return draw_surface(mut state,mut buffer)
+    }
+    if (op <= POINTER_DOWN && op >= REVEAL_BUTTON) || op == HIDE_BUTTON {
+        if state.len() < 64 { return -1 }
+        return touch(op,mut state)
+    }
+    if op <= -100 && op >= -219 {
+        if op <= -210 && state.len() < 10 { return -1 }
+        return string_value(-100-op,state,mut buffer)
+    }
+    if op == LOAD_SETTINGS {
+        if state.len() < 64 { return -1 }
+        restore(mut state,buffer)
+        return 0
+    }
+    if state.len() < required_input(op) || buffer.len() < required_output(op) { return -1 }
+    if op <= VALIDATE_FIELD && op >= KEYBOARD_EDGE { return editor(op,mut state) }
+    if op <= ADD_SEGMENT && op >= CHECK_TARGET { return queue_event(op,mut state,buffer) }
+    if op <= ARCHIVE_LOADED && op >= PERMISSION_RESULT { return lifecycle(op,mut state,buffer) }
+    match op {
+        INIT_CAPTURE => {
+            audio_parameters(mut state)
+            0
+        },
+        END_CAPTURE => finish_recording(mut state),
+        CONFIGURE_MODEL => model_parameters(mut state),
+        PRELOAD_MODEL => preload_model(state),
+        UNLOAD_AFTER => release_delay(state),
+        BEGIN_SESSION => capture_plan(state,mut buffer),
+        FINISH_SESSION => session_result(state),
+        POSITION_WINDOW => overlay(state,mut buffer),
+        DRAG_WINDOW => drag(mut state,mut buffer),
+        SERVICE_UPDATE => service_event(mut state,mut buffer),
+        REFLOW => grow_paragraph(state,mut buffer),
+        CHROME_FILTER => {
+            chrome_matrix(state[0].to_i32(),mut buffer)
+            0
+        },
+        _ => -1
+    }
+}

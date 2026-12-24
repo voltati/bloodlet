@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "name": "Liquid Glass",
+  "home": {"material":"glass", "effect":"prism", "accent":"#be83ff", "openMs":520},
+  "floating": {"material":"glass", "effect":"prism", "accent":"#be83ff", "openMs":520}
+}

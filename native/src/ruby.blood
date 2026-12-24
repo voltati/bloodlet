@@ -1,0 +1,222 @@
+namespace goccia_audio
+
+// Orthographic macro renderer. Distances are in drop radii, +z points
+// toward the camera. All lighting is evaluated in linear RGB.
+@derive(Copy)
+struct Light {
+    r: f32
+    g: f32
+    b: f32
+}
+
+@derive(Copy)
+struct Ray {
+    x: f32
+    y: f32
+    z: f32
+}
+
+fn sq(x: f32) -> f32 { x*x }
+
+fn bell(x: f32) -> f32 {
+    std.f32.exp(-x*x)
+}
+
+fn falloff(x: f32, y: f32) -> f32 {
+    std.f32.exp(-x*x-y*y)
+}
+
+fn normalize_ray(x: f32, y: f32, z: f32) -> Ray {
+    let inv = 1.0/std.f32.sqrt(x*x+y*y+z*z)
+    Ray { x:x*inv, y:y*inv, z:z*inv }
+}
+
+fn illuminate(mut l: Light, red: f32, green: f32, blue: f32, power: f32) {
+    l.r += red*power
+    l.g += green*power
+    l.b += blue*power
+}
+
+fn lobe(x: f32, y: f32) -> f32 {
+    let a = std.f32.atan2(y,x)
+    0.012*std.f32.sin(3.0*a-0.8)+0.006*std.f32.sin(5.0*a+0.7)
+}
+
+fn wet_normal(x: f32, y: f32, z: f32) -> Ray {
+    // Two small capillary ripples perturb the reflected environment.
+    // Fade their slope at the silhouette to keep grazing rays continuous.
+    let a = 4.2*x-2.7*y
+    let b = 3.2*y+1.9*x
+    let ca = std.f32.cos(a)
+    let sa = std.f32.sin(a)
+    let cb = std.f32.cos(b)
+    let sb = std.f32.sin(b)
+    let dx = 0.009*(4.2*ca*sb+1.9*sa*cb)
+    let dy = 0.009*(-2.7*ca*sb+3.2*sa*cb)
+    normalize_ray(x-dx*z*z,y-dy*z*z,z)
+}
+
+fn reflected(n: Ray) -> Ray {
+    Ray {
+        x: 2.0*n.x*n.z,
+        y: 2.0*n.y*n.z,
+        z: 2.0*n.z*n.z-1.0
+    }
+}
+
+fn transmission(n: Ray, index: f32) -> Ray {
+    let eta = 1.0/index
+    let cosine = std.f32.sqrt(1.0-eta*eta*(1.0-n.z*n.z))
+    let k = eta*n.z-cosine
+    Ray { x:k*n.x, y:k*n.y, z:k*n.z-eta }
+}
+
+fn fresnel(cosine: f32, index: f32) -> f32 {
+    let refracted = std.f32.sqrt(1.0-(1.0-cosine*cosine)/(index*index))
+    let parallel = (index*cosine-refracted)/(index*cosine+refracted)
+    let perpendicular = (cosine-index*refracted)/(cosine+index*refracted)
+    0.5*(parallel*parallel+perpendicular*perpendicular)
+}
+
+// Clear coat. Keep the environment separate from the transmitted light:
+// as the surface tilts, a reflected ray turns twice as fast as its normal.
+fn highlights(n: Ray, index: f32, mask: f32) -> i32 {
+    let ray = reflected(n)
+    let along = ray.x*0.8-ray.y*0.6
+    let across = ray.z+0.24*along-0.13
+    let window = smooth((-ray.x*0.6-ray.y*0.8-0.48)*4.0)
+    // Keep the key on the curved shoulder, outside the high-stretch
+    // centre of the mesh. The soft box fades before the straight section.
+    let key = window*bell((along+0.27)*6.8)
+    let soft = key*bell((across-0.07)*3.1)
+    let strip = key*bell((across-0.04)*9.0)
+    let spot = falloff((along+0.36)*20.0,(across-0.23)*21.0)*window
+    let side = smooth((ray.x-0.62)*4.0)*bell((ray.y+0.14)*2.2)
+    let rim = side*bell((ray.z+0.46-0.23*ray.y)*24.0)
+    let sky = smooth((-ray.z-0.64)*4.0)*smooth((-ray.y+0.18)*3.0)
+    let light = 7.0*soft+33.0*strip+152.0*spot+6.0*rim+1.65*sky
+    let alpha = 1.0-std.f32.exp(-light*fresnel(n.z,index))
+    let warm = (1.0-alpha)*0.8
+    argb(mask*alpha,255,255-(warm*141.0).to_i32(),255-(warm*119.0).to_i32())
+}
+
+fn interior(x: f32, y: f32, z: f32, n: Ray, index: f32) -> Light {
+    let t = transmission(n,index)
+    let distance = -2.0*(x*t.x+y*t.y+z*t.z)
+    let exit_x = x+distance*t.x
+    let exit_y = y+distance*t.y
+    // Absorption is markedly higher for green and blue than for red.
+    let red = std.f32.exp(-1.72*distance)
+    let green = std.f32.exp(-5.65*distance)
+    let blue = std.f32.exp(-4.83*distance)
+    let backlight = falloff((exit_x-0.14)*3.1,(exit_y-0.26)*3.4)
+    let lower = smooth((y+0.52*x+0.38)*0.85)
+    let energy = 0.54+lower*2.7+backlight*4.4
+    let l = Light { r:red*energy, g:green*energy, b:blue*energy }
+    let diffuse = unit(-0.49*n.x-0.72*n.y+0.43*n.z)
+    illuminate(mut l,0.20,0.0007,0.0035,diffuse*diffuse)
+    let radius = std.f32.sqrt(x*x+y*y)
+    let focus = 0.80+0.042*x-0.031*y+0.01*std.f32.sin(8.0*x)
+    let caustic = bell((radius-focus)*7.5)*lower*lower
+    illuminate(mut l,0.88,0.005,0.009,caustic)
+    let arc = bell((radius-focus-0.034)*17.0)*falloff((x-0.46)*3.9,(y-0.78)*4.0)
+    illuminate(mut l,1.9,0.15,0.055,arc)
+    let rim = bell((radius-0.942)*48.0)
+    illuminate(mut l,0.98,0.041,0.016,rim*lower)
+    let core = falloff((x+0.06)*1.45,(y+0.19)*1.62)
+    l.r *= 1.0-0.78*core
+    l.g *= 1.0-0.8*core
+    l.b *= 1.0-0.54*core
+    l
+}
+
+fn display(linear: f32) -> i32 {
+    let value = std.num.max(0.0,linear)
+    let mapped = unit((value*(2.51*value+0.03))/(value*(2.43*value+0.59)+0.14))
+    std.f32.round(255.0*std.f32.pow(mapped,1.0/2.2)).to_i32()
+}
+
+fn shade(x: f32, y: f32, pitch: f32, coat: bool) -> i32 {
+    let r2 = x*x+y*y
+    if r2 > 1.06 { return 0 }
+    let inv = 1.0/(1.0+lobe(x,y)*r2)
+    let u = x*inv
+    let v = y*inv
+    let depth = 1.0-u*u-v*v
+    let alpha = smooth(0.5+depth/(2.0*pitch))
+    if alpha == 0.0 { return 0 }
+    let z = std.f32.sqrt(std.num.max(0.0,depth))
+    let normal = wet_normal(u,v,z)
+    let index: f32 = 1.36
+    if coat { return highlights(normal,index,alpha) }
+    let body = interior(u,v,z,normal,index)
+    let opacity = 0.61+0.32*smooth(1.0-z)+0.12*smooth(v+0.15)
+    argb(alpha*opacity,display(body.r),display(body.g),display(body.b))
+}
+
+fn argb(alpha: f32, red: i32, green: i32, blue: i32) -> i32 {
+    let a = std.f32.round(unit(alpha)*255.0).to_i64()
+    let signed = if a >= 128 { a-256 } else { a }
+    (signed*16777216).to_i32()+red*65536+green*256+blue
+}
+
+@export("goccia_texture")
+pub fn texture(mut pixels: [i32], width: u64, material: i32) -> i32 {
+    if width == 0 || width > 2048 || width*width != pixels.len() { return 0 }
+    let pitch = 2.08/width.to_f32()
+    for row in 0..width {
+        let y = (row.to_f32()+0.5)*pitch-1.04
+        let span = row*width
+        for col in 0..width {
+            let x = (col.to_f32()+0.5)*pitch-1.04
+            pixels[span+col] = if material == 2 { lens_pixel(x,y,pitch) }
+                else { shade(x,y,pitch,material == 3) }
+        }
+    }
+    1
+}
+
+// Both meshes share a silhouette. The inner caustic and the reflection
+// drift in opposite directions and meet again at grazing incidence.
+const COAT_MESH: u64 = 2000
+fn ruby(mut out: [f32], f: Frame) -> f32 {
+    let n: u64 = if f.mini { 32 } else { 40 }
+    let z = 1.0-f.open
+    let t = f.time
+    let tension = std.f32.sin(f.open*std.f32.PI)
+    let radius = mix(f.size*0.455,f.cap,f.open)
+    let travel = f.travel+4.0*tension
+    let drift = if f.mini { 0.0 } else { (4.1*std.f32.sin(t)+1.4*std.f32.cos(2.0*t))*z }
+    let stretch = z*(0.032*std.f32.sin(2.0*t)+0.016*std.f32.cos(3.0*t))
+    let tilt = z*0.037*std.f32.sin(t+0.8)
+    let light_x = 0.16*std.f32.sin(t)+0.042*std.f32.sin(3.0*t+0.4)
+    let light_y = 0.08*std.f32.cos(2.0*t-0.6)
+    let rx = radius*(1.0+stretch)
+    let ry = radius*(1.0-stretch+0.028*f.voice*f.open)
+    glow(mut out,light_x*radius,drift+ry*0.16,rx+travel,ry*0.85,0xf50023,0.81)
+    glow(mut out,-light_x*radius,drift+ry*0.43,rx*0.81+travel,ry*0.43,0xff653b,0.76)
+    for row in 0..=n {
+        let y = row.to_f32()/n.to_f32()*2.08-1.04
+        let sway = z*0.024*std.f32.sin(4.0*y+2.0*t)
+        let shine = light_x+0.05*std.f32.sin(5.0*y-t)
+        for col in 0..=n {
+            let x = col.to_f32()/n.to_f32()*2.08-1.04
+            let bend = 0.021*std.f32.cos(4.0*x-2.0*t)
+            let interior = unit(1.0-x*x-y*y)
+            // A continuous slope all the way to the caps avoids the ridge
+            // produced by clamping the horizontal stretch partway across.
+            let spread = x*1.06536/std.f32.sqrt(0.135+x*x)
+            let neck = tension*(1.0-spread*spread)*0.024
+            let u = (x+y*tilt+sway)*rx+travel*spread
+            let v = (y*(1.0-neck)+x*tilt+bend*z)*ry+drift
+            let dx = interior*radius*shine
+            let dy = interior*radius*(light_y+2.0*bend)
+            let k = 2*(row*(n+1)+col)
+            point_at(mut out,8000+k,u-dx*0.57,v-dy*0.62)
+            point_at(mut out,COAT_MESH+k,u+dx,v+dy)
+        }
+    }
+    emit(mut out,8,n.to_f32(),8000.0,0.0,0.0,1.0,WHITE,1.0,0.0)
+    emit(mut out,8,n.to_f32(),COAT_MESH.to_f32(),0.0,0.0,3.0,WHITE,1.0,0.0)
+    travel
+}

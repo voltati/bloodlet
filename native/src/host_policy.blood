@@ -1,0 +1,191 @@
+namespace goccia_audio
+
+// Main-looper callbacks. Android supplies permission and service snapshots;
+// direct dispatch callers keep the original action/effect protocol.
+const HOST_ACTION: i32 = -60
+const HOST_REFRESH: i32 = -61
+const HOST_FOCUS: i32 = -62
+const HOST_WINDOW: i32 = -63
+const HOST_COLLAPSED: i32 = -64
+const HOST_STOPPED: i32 = -65
+const HOST_ARCHIVE: i32 = -66
+
+const SAVE_THEME: i32 = 25
+const SHOW_THEMES: i32 = 26
+const SHOW_COLORS: i32 = 27
+
+fn host_action(mut s: [f32], mut p: [f32]) -> i32 {
+    if p.len() < 3 || !valid_state(s) { return IGNORE }
+    let action = p[0].to_i32()
+    if s[PHASE] == IDLE && (action == 67 || action == 68) {
+        return if action == 67 { SHOW_THEMES } else { SHOW_COLORS }
+    }
+    s[MIC] = p[1]
+    s[CONNECTED] = p[2]
+    let effect = dispatch(mut s,action)
+    if effect == SAVE && ((action >= 20 && action <= 27) || (action >= 64 && action <= 66)) {
+        return SAVE_THEME
+    }
+    if effect == LOAD_APPS { s[LOADING] = 1.0 }
+    if effect == DELIVER {
+        // The text stays on the host. Return the label and the two I/O
+        // requests before saving the archive can change the result state.
+        let flags = s[29].to_i32()
+        p[0] = if s[MODEL] >= 2.0 { 50.0+s[MODEL] } else { 30.0+s[MODEL] }
+        p[1] = (flags%2).to_f32()
+        p[2] = (flags/2%2).to_f32()
+    }
+    effect
+}
+
+fn host_policy(op: i32, mut s: [f32], mut p: [f32]) -> i32 {
+    if s.len() < 64 { return -1 }
+    match op {
+        HOST_ACTION => host_action(mut s,mut p),
+        HOST_REFRESH => {
+            if p.len() < 2 { return -1 }
+            s[CONNECTED] = p[0]
+            s[SELECTED] = p[1]
+            screen_status(mut s)
+        },
+        HOST_FOCUS => {
+            if p.len() < 5 { return -1 }
+            s[30] = anchor(p).to_f32()
+            field_status(mut s,p[4] == 1.0)
+        },
+        HOST_WINDOW => {
+            if p.len() <= EXPANDED { return -1 }
+            p[KEYBOARD] = s[30]
+            let layout = overlay(s,mut p)
+            // Keep the full touch region until the closing animation ends.
+            if layout == 2 && p[EXPANDED] == 1.0 && s[PHASE] == IDLE { return 3 }
+            layout
+        },
+        HOST_COLLAPSED => {
+            if p.len() <= EXPANDED { return -1 }
+            // The animation callback is posted. A new recording may already
+            // have started by the time the looper delivers it.
+            if s[PHASE] != IDLE || p[EXPANDED] != 1.0 { return 0 }
+            p[EXPANDED] = 0.0
+            1
+        },
+        HOST_STOPPED => if s[FLOATING] == 1.0 { 52 } else { 0 },
+        HOST_ARCHIVE => {
+            if p.len() < 2 { return -1 }
+            let reading = p[0] == 0.0
+            if !reading && p[0] != 1.0 && p[0] != 2.0 && p[0] != 3.0 { return -1 }
+            let status = if reading { ARCHIVE_LOADED } else { ARCHIVE_SAVED }
+            if archive_status(status,mut s,p[1]) != 0 || reading { return 0 }
+            1
+        },
+        _ => -1
+    }
+}
+
+fn host_label(op: i32, arg: i32, time: i64, model: str) -> str {
+    if op == 100 { return "${note_date(time,arg)}  ·  ${model}" }
+    let color = if arg >= 0 && arg < 6 { finish_name(arg) } else { "Colore" }
+    "${color}  ›"
+}
+
+test "host opens editors only at rest and saves only accepted theme changes" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 3] = [67.0,1.0,1.0]
+    assert host_policy(HOST_ACTION,mut s,mut p) == SHOW_THEMES
+    p[0] = 68.0
+    assert host_policy(HOST_ACTION,mut s,mut p) == SHOW_COLORS
+    s[PHASE] = LISTENING
+    assert host_policy(HOST_ACTION,mut s,mut p) == IGNORE
+    p[0] = 21.0
+    s[PHASE] = IDLE
+    s[THEME_COUNT] = 1.0
+    assert host_policy(HOST_ACTION,mut s,mut p) == IGNORE
+    s[THEME_COUNT] = 2.0
+    assert host_policy(HOST_ACTION,mut s,mut p) == SAVE_THEME
+    assert s[THEME_INDEX] == 1.0
+    p[0] = 31.0
+    assert host_policy(HOST_ACTION,mut s,mut p) == SAVE
+    p[0] = 16.0
+    assert host_policy(HOST_ACTION,mut s,mut p) == LOAD_APPS
+    assert s[LOADING] == 1.0
+}
+
+test "delivery respects direct insertion, archive errors and in-app clipboard privacy" {
+    let s: [f32; 64] = [0.0; 64]
+    s[HISTORY] = 1.0
+    s[MODEL] = 1.0
+    for floating in 0..2 {
+        for typed in 0..2 {
+            for error in 0..2 {
+                let p: [f32; 3] = [54.0,1.0,1.0]
+                s[PHASE] = DECODING
+                s[FLOATING] = floating.to_f32()
+                s[28] = typed.to_f32()
+                s[ARCHIVE_ERROR] = error.to_f32()
+                assert call(HOST_ACTION,mut s,mut p) == DELIVER
+                assert p[0] == 31.0 && p[1] == 1.0-error.to_f32()
+                assert p[2] == floating.to_f32()*(1.0-typed.to_f32())
+            }
+        }
+    }
+}
+
+test "focus loss and service shutdown cancel only floating capture" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 5] = [1400.0,1320.0,1390.0,2.0,1.0]
+    assert host_policy(HOST_FOCUS,mut s,mut p) == 0
+    assert s[30] == 1320.0 && s[EDITING] == 1.0
+    s[PHASE] = LISTENING
+    p[4] = 0.0
+    assert host_policy(HOST_FOCUS,mut s,mut p) == 0
+    assert host_policy(HOST_STOPPED,mut s,mut p) == 0
+    s[FLOATING] = 1.0
+    assert host_policy(HOST_FOCUS,mut s,mut p) == 52
+    assert s[30] == -1.0 && s[EDITING] == 0.0
+    assert host_policy(HOST_STOPPED,mut s,mut p) == 52
+}
+
+test "a posted collapse cannot shrink a new recording or revive a detached window" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 21] = [0.0; 21]
+    p[SCREEN_W] = 1080.0
+    p[SCREEN_H] = 2000.0
+    p[DENSITY] = 2.0
+    s[AUTOMATIC] = 1.0
+    s[CONNECTED] = 1.0
+    s[EDITING] = 1.0
+    s[PHASE] = LISTENING
+    s[FLOATING] = 1.0
+    assert host_policy(HOST_WINDOW,mut s,mut p) == 2 && p[EXPANDED] == 1.0
+    s[PHASE] = IDLE
+    s[FLOATING] = 0.0
+    assert host_policy(HOST_WINDOW,mut s,mut p) == 3
+    s[PHASE] = LISTENING
+    assert host_policy(HOST_COLLAPSED,mut s,mut p) == 0 && p[EXPANDED] == 1.0
+    s[PHASE] = IDLE
+    assert host_policy(HOST_COLLAPSED,mut s,mut p) == 1 && p[EXPANDED] == 0.0
+    assert host_policy(HOST_COLLAPSED,mut s,mut p) == 0
+}
+
+test "archive reads never overwrite preferences and only saved results are deletable" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 2] = [0.0,1.0]
+    s[PAGE] = RESULT
+    assert host_policy(HOST_ARCHIVE,mut s,mut p) == 0 && !stored_note(s)
+    p[0] = 1.0
+    assert host_policy(HOST_ARCHIVE,mut s,mut p) == 1 && stored_note(s)
+    assert host_policy(HOST_REFRESH,mut s,mut p) == 1 && s[SAVED] == 1.0
+    p[1] = 51.0
+    assert host_policy(HOST_ARCHIVE,mut s,mut p) == 0 && !stored_note(s)
+    s[PAGE] = HOME
+    assert host_policy(HOST_REFRESH,mut s,mut p) == 0 && s[SAVED] == 0.0
+}
+
+test "note label retains the historical model and uses the offset at recording time" {
+    let tiny: [u8; 4] = ['t','i','n','y']
+    let result: [u8; 64] = [0; 64]
+    let n = data(100,3600000,1709164800000,0,tiny,tiny,mut result)
+    assert n > 0 && std.text.from_utf8_lossy(result[0..n.to_u64()]) == "29 feb · 01:00  ·  tiny"
+    assert host_label(101,-1,0,"") == "Colore  ›"
+    assert host_label(101,2,0,"") == "Lilla  ›"
+}

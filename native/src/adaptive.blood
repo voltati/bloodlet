@@ -1,0 +1,87 @@
+namespace goccia_audio
+
+// A landscape phone has enough room for both the live preview and the
+// controls. In portrait they share one scroll column. All coordinates
+// below use the safe viewport after Android has applied window insets.
+@derive(Copy)
+struct Split {
+    left: Layout
+    right: Layout
+    header: f32
+    preview: f32
+    footer: f32
+    options: f32
+    extent: f32
+}
+
+fn split_view(l: Layout) -> bool {
+    if l.width < 680.0 { return false }
+    if l.height < 270.0 { return false }
+    l.width >= l.height*1.35 || l.width >= 960.0
+}
+
+fn columns(l: Layout) -> Split {
+    let gap: f32 = if l.width >= 920.0 { 44.0 } else { 20.0 }
+    let margin: f32 = if l.width >= 880.0 { 32.0 } else { 16.0 }
+    let available = l.width-2.0*margin-gap
+    let content = std.num.min(available,1088.0)
+    let side = (l.width-content-gap)*0.5
+    let right_width = std.f32.clamp(content*0.49,314.0,480.0)
+    let left_width = content-right_width
+    let left_end = side+left_width
+    let right_start = left_end+gap
+    let left = Layout {
+        width:l.width,
+        height:l.height,
+        left:side,
+        right:left_end,
+        accent:l.accent
+    }
+    let right = Layout {
+        width:l.width,
+        height:l.height,
+        left:right_start,
+        right:right_start+right_width,
+        accent:l.accent
+    }
+    let extent = std.num.max(385.0,l.height)
+    let preview = std.f32.clamp(extent-178.0,190.0,410.0)
+    let top = std.num.max(0.0,(extent-preview-178.0)*0.5)
+    let header = top+39.0
+    let footer = top+78.0+preview
+    Split {
+        left,
+        right,
+        header,
+        preview,
+        footer,
+        options:(extent-188.0)*0.5,
+        extent
+    }
+}
+
+fn side_drop(mut out: [f32], split: Split) {
+    let l = split.left
+    let w = l.right-l.left
+    let h = split.preview
+    let y = split.footer-h*0.5
+    emit(mut out,13,l.left,y-h*0.5,w,h,0.0,l.accent,1.0,0.0)
+}
+
+fn wide_home(mut out: [f32], l: Layout, s: [f32]) {
+    let split = columns(l)
+    header(mut out,split.left,split.header,s[PHASE] != IDLE)
+    side_drop(mut out,split)
+    caption(mut out,split.left,s,split.footer)
+    if s[PHASE] == IDLE { quick_controls(mut out,split.right,s,split.options) }
+    out[1] = split.extent
+}
+
+test "landscape keeps the recording surface clear of settings" {
+    let l = Layout { width:720.0,height:348.0,left:110.0,right:610.0,accent:0 }
+    let split = columns(l)
+    assert split.left.right < split.right.left
+    assert split.right.right <= l.width
+    assert split.footer+80.0 <= split.extent
+    assert split.options+188.0 <= split.extent
+}

@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+app/libs/
+app/src/main/assets/
+*.apk
+audio/.blood/
+*.keystore
+*.jks
+*.p12
+*.idsig
+.idea/
+.env*

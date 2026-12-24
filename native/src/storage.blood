@@ -1,0 +1,199 @@
+namespace goccia_audio
+
+// The Android bridge exchanges nine key/value slots. Since 1.5 each theme
+// stores its own colour, so the former global finish slot can transport the
+// new size key. The old "finish" preference remains untouched.
+fn preference_field(slot: u64) -> u64 {
+    if slot == COLOR { return FLOAT_SIZE }
+    slot
+}
+
+fn preference_name(field: u64) -> str {
+    match field {
+        STYLE => "style",
+        FLOAT_SIZE => "floatingSize",
+        MODEL => "model",
+        HOLD => "hold",
+        DIRECT => "direct",
+        FOLLOW => "follow",
+        HISTORY => "history",
+        AUTOMATIC => "auto",
+        MODE => "appMode",
+        _ => ""
+    }
+}
+
+fn stored_style(index: i32) -> str {
+    match index {
+        1 => "Pixel",
+        2 => "Glass",
+        3 => "Blood",
+        _ => "Metal"
+    }
+}
+
+fn size_percent(index: i32) -> i32 {
+    match index {
+        0 => 100,
+        1 => 125,
+        3 => 200,
+        _ => 150
+    }
+}
+
+fn stored_mode(index: i32) -> str {
+    match index {
+        1 => "Allow",
+        2 => "Block",
+        _ => "All"
+    }
+}
+
+fn default_value(field: u64) -> f32 {
+    if field == FLOAT_SIZE { return 2.0 }
+    if field == HOLD || field == DIRECT || field == FOLLOW || field == HISTORY { return 1.0 }
+    0.0
+}
+
+fn stored_value(field: u64, index: i32) -> str {
+    if field == STYLE { return stored_style(index) }
+    if field == FLOAT_SIZE {
+        let percent = size_percent(index)
+        return "${percent}"
+    }
+    if field == MODEL {
+        if index == 1 { return "Whisper" }
+        if index == 2 { return "ImportedWhisper" }
+        if index == 3 { return "ImportedParakeet" }
+        return "Parakeet"
+    }
+    if field == MODE { return stored_mode(index) }
+    if index == 1 { return "true" }
+    "false"
+}
+
+fn value_count(field: u64) -> i32 {
+    if field == STYLE || field == MODEL { return 4 }
+    if field == FLOAT_SIZE { return 4 }
+    if field == MODE { return 3 }
+    2
+}
+
+fn restore(mut s: [f32], data: [f32]) {
+    let k: u64 = 0
+    for slot in 1..=MODE {
+        let field = preference_field(slot)
+        s[field] = default_value(field)
+        if k >= data.len() { return }
+        let length = data[k].to_u64()
+        k += 1
+        if k+length > data.len() { return }
+        for i in 0..value_count(field).to_u64() {
+            let item = stored_value(field,i.to_i32())
+            if length != item.len() { continue }
+            let same = true
+            for j in 0..length {
+                if data[k+j] != item.byte(j).to_f32() { same = false }
+            }
+            if same { s[field] = i.to_f32() }
+        }
+        k += length
+    }
+}
+
+fn resource(key: i32, s: [f32]) -> str {
+    if key >= 100 && key < 110 { return preference_name(preference_field((key-100).to_u64())) }
+    if key >= 110 && key < 120 {
+        let field = preference_field((key-110).to_u64())
+        if field >= s.len() { return "" }
+        return stored_value(field,s[field].to_i32())
+    }
+    match key {
+        0 => "Bloodlet",
+        1 => "Goccia flottante",
+        2 => "Goccia automatica attiva",
+        3 => "Seleziona un campo di testo per dettare",
+        4 => "Disattiva",
+        5 => "Avvia dettatura",
+        6 => "Termina e trascrivi. Pressione prolungata per annullare.",
+        7 => "Trascrizione in corso",
+        8 => "Cerca app",
+        9 => "Testo copiato",
+        16 => "Tieni premuto per parlare",
+        17 => "Per dettare, consenti l’accesso al microfono.",
+        18 => "Nessuna voce rilevata. Riprova.",
+        20 => "Trascrizione non riuscita. Prova un altro modello.",
+        21 => "Attiva il microfono in Autorizzazioni.",
+        22 => "Microfono non disponibile. Controlla i permessi.",
+        23 => "Consenti l’accesso al microfono per usare la goccia.",
+        24 => "Avvia Bloodlet dal telefono per riattivare la dettatura.",
+        25 => "La cronologia non è leggibile.",
+        26 => "Modello importato e selezionato.",
+        27 => "Importazione non riuscita. Controlla il formato ZIP e lo spazio disponibile.",
+        28 => "Modello rimosso.",
+        29 => "Impossibile rimuovere il modello.",
+        52 => model_name(2),
+        53 => model_name(3),
+        30 => model_name(0),
+        31 => model_name(1),
+        32 => stored_mode(1),
+        33 => stored_mode(2),
+        40 => "parakeet/tokens.txt",
+        41 => "parakeet/encoder.int8.onnx",
+        42 => "parakeet/decoder.int8.onnx",
+        43 => "parakeet/joiner.int8.onnx",
+        44 => "nemo_transducer",
+        45 => "tiny/tiny-tokens.txt",
+        46 => "tiny/tiny-encoder.int8.onnx",
+        47 => "tiny/tiny-decoder.int8.onnx",
+        48 => "whisper",
+        49 => "it",
+        50 => "en",
+        _ => ""
+    }
+}
+
+test "overlay size survives restart independently of the theme and app filter" {
+    let s: [f32; 64] = [0.0; 64]
+    let empty: [f32; 9] = [0.0; 9]
+    restore(mut s,empty)
+    assert resource(102,s) == "floatingSize" && resource(112,s) == "150"
+    s[PAGE] = SETTINGS
+    s[MODE] = 2.0
+    for i in 0..4 {
+        assert dispatch(mut s,CHOOSE_SIZE+i.to_i32()) == SAVE
+        s[COLOR] = 5.0
+        let data: [f32; 512] = [0.0; 512]
+        let k: u64 = 0
+        for slot in 1..=MODE {
+            let value = resource(110+slot.to_i32(),s)
+            data[k] = value.len().to_f32()
+            k += 1
+            for j in 0..value.len() { data[k+j] = value.byte(j).to_f32() }
+            k += value.len()
+        }
+        let copy: [f32; 64] = [0.0; 64]
+        restore(mut copy,data)
+        assert copy[FLOAT_SIZE] == i.to_f32() && copy[MODE] == 2.0
+        assert copy[HOLD] == 1.0 && copy[FOLLOW] == 1.0
+        assert s[COLOR] == 5.0
+    }
+}
+
+fn string_value(key: i32, s: [f32], mut b: [f32]) -> i32 {
+    let value = resource(key,s)
+    if value.len() > b.len() { return -1 }
+    for i in 0..value.len() { b[i] = value.byte(i).to_f32() }
+    value.len().to_i32()
+}
+
+fn delivery(s: [f32], typed: bool) -> i32 {
+    let mask: i32 = 0
+    if s[HISTORY] == 1.0 && s[ARCHIVE_ERROR] == 0.0 { mask += 1 }
+    if s[FLOATING] == 1.0 {
+        if !typed { mask += 2 }
+    } else {
+        mask += 4
+    }
+    mask
+}

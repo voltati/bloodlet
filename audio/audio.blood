@@ -1,0 +1,82 @@
+namespace goccia_audio
+
+@export("goccia_amplitude")
+pub fn amplitude(pcm: [i16]) -> f32 {
+    meter(pcm)
+}
+
+fn meter(pcm: [i16]) -> f32 {
+    if pcm.len() == 0 { return 0.0 }
+    let power: f64 = 0.0
+    for i in 0..pcm.len() {
+        let value = pcm[i].to_f64()
+        power += value * value
+    }
+    std.f64.clamp(std.f64.sqrt(power / pcm.len().to_f64()) / 4200.0, 0.0, 1.0).to_f32()
+}
+
+// Signed 16-bit mono at 16 kHz. Count above-threshold samples in the
+// conversion pass. 98/32768 <= .003 < 99/32768.
+@export("goccia_normalize")
+pub fn normalize(pcm: [i16], mut out: [f32]) -> i32 {
+    convert_samples(pcm,mut out)
+}
+
+fn convert_samples(pcm: [i16], mut out: [f32]) -> i32 {
+    if pcm.len() != out.len() { return -1 }
+    let active: i32 = 0
+    for i in 0..pcm.len() {
+        let value = pcm[i].to_i32()
+        out[i] = value.to_f32() / 32768.0
+        if value > 98 || value < -98 { active += 1 }
+    }
+    active
+}
+
+// Each 100 ms window shares its second half with the next one.
+@export("goccia_pause")
+pub fn pause(pcm: [i16], step: u64) -> i32 {
+    quietest(pcm,step)
+}
+
+fn quietest(pcm: [i16], step: u64) -> i32 {
+    if step == 0 || step > pcm.len() / 2 { return -1 }
+    let best: i32 = 0
+    let minimum: i64 = std.i64.MAX
+    let previous: i64 = 0
+    for block in 0..(pcm.len() / step) {
+        let energy: i64 = 0
+        for i in 0..step {
+            let value = pcm[block * step + i].to_i64()
+            energy += if value < 0 { -value } else { value }
+        }
+        if block > 0 && energy + previous < minimum {
+            minimum = energy + previous
+            best = (block * step).to_i32()
+        }
+        previous = energy
+    }
+    best
+}
+
+test "full scale and silence boundary" {
+    let pcm: Vec<i16> = [-32768, -99, -98, 0, 98, 99, 32767]
+    let out: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert normalize(pcm, mut out) == 4
+    assert out[0] == -1.0 && out[3] == 0.0 && out[6] == 32767.0 / 32768.0
+}
+
+test "earliest minimum wins, including ties" {
+    let pcm: Vec<i16> = [-32768, 0, 0, 0, 3]
+    assert pause(pcm, 1) == 2
+    assert pause(pcm, 0) == -1
+}
+
+test "meter handles empty, normal and saturated blocks" {
+    let empty: Vec<i16> = []
+    let quiet: Vec<i16> = [2100, -2100]
+    let loud: Vec<i16> = [-32768, 32767]
+    assert amplitude(empty) == 0.0
+    assert amplitude(quiet) == 0.5
+    assert amplitude(loud) == 1.0
+}

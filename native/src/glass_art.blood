@@ -1,0 +1,221 @@
+namespace goccia_audio
+
+// The atlas contains three optical moulds:
+// 30 glass_art_prism, 31 glass_art_aurora, 32 glass_art_bubbles.
+// Leave the path data above finish_art's 7000-float mesh destination.
+const GLASS_BODY: u64 = 3600
+const GLASS_COLOUR: u64 = 4000
+const GLASS_EDGE: u64 = 10600
+
+@derive(Copy)
+struct GlassMotion {
+    turn: f32
+    throat: f32
+    scale: f32
+    hand: f32
+    drift: f32
+    swell: f32
+    live: f32
+    voice: f32
+}
+
+fn glass_motion(f: Frame) -> GlassMotion {
+    let t = f.time
+    let live = f.open*(1.0-f.decode)*(1.0-f.cancel)
+    let voice = f.voice*live
+    let hand: f32 = if f.effect == 9 { -1.0 } else { 1.0 }
+    let drift: f32 = if f.effect == 9 { 0.118 } else if f.effect == 10 { 0.046 } else { 0.081 }
+    let turn = 0.16*std.f32.sin(t)+0.08*std.f32.sin(2.0*t)
+        + hand*(0.53*f.open+0.19*std.f32.sin(std.f32.PI*f.open)+0.10*voice)
+    let opening = if f.effect == 10 { mix(-0.115,0.17,f.open) } else { mix(-0.063,0.31,f.open) }
+    GlassMotion {
+        turn,hand,drift,live,voice,
+        throat:opening+0.072*f.held*live+0.045*voice-0.09*f.decode-0.08*f.cancel,
+        scale:0.916-0.068*f.open+0.036*voice-0.053*f.cancel,
+        swell:0.029+0.014*f.open+0.023*voice
+    }
+}
+
+// Apply a radial opening along the entire inner lip. The transfer falls
+// back to zero at the outer lip, leaving room there for the wave crests.
+@derive(Copy)
+struct GlassPoint {
+    x: f32
+    y: f32
+}
+
+fn glass_point(f: Frame, g: GlassMotion, d: f32, a: f32, r: f32) -> GlassPoint {
+    let fold = std.f32.sin(3.0*a+3.7*d-2.0*f.time)
+    let roll = std.f32.cos(2.0*a-g.hand*4.9*d+2.5*f.time)
+    let aperture = unit(6.0*d)*unit(1.0-0.95*d)
+    let twist = g.drift*(0.8*fold+0.6*roll)+0.10*f.open*roll
+    let theta = a+g.turn+twist*(0.6+0.4*unit(1.7*d))+g.hand*aperture*(0.38*f.open+0.085*fold)
+    let reach = (d*g.scale+g.throat*aperture)*(1.0+g.swell*(0.63*fold+0.37*roll))
+    let radius = r*std.f32.clamp(reach,0.0,0.982)
+    GlassPoint { x:radius*std.f32.cos(theta), y:radius*std.f32.sin(theta) }
+}
+
+fn glass_surface(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32]) {
+    // Keep an actual centre vertex for the aperture, including on the overlay.
+    let n: u64 = 10
+    for row in 0..=n {
+        let y = 2.0*row.to_f32()/n.to_f32()-1.0
+        for col in 0..=n {
+            let x = 2.0*col.to_f32()/n.to_f32()-1.0
+            let d = std.f32.sqrt(x*x+y*y)
+            let a = if d == 0.0 { 0.0 } else { std.f32.atan2(y,x) }
+            let p = glass_point(f,g,d,a,r)
+            // Separate the reflected and refracted rays in opposite
+            // directions. A syllable travels from the throat to the rim.
+            let delay = 0.17+0.16*std.f32.sin(2.0*a-3.0*d)+0.26*d
+            let echo = if g.live > 0.0 { g.live*echo_at(samples,delay) } else { 0.0 }
+            let wave = std.f32.sin(2.0*a+g.hand*5.2*d-4.0*f.time+1.85*g.voice+2.4*echo)
+            let sweep = mix(wave,std.f32.cos(a-7.0*f.time),f.decode)
+            let slip = (0.036+0.041*f.open+0.041*echo)*sweep*unit(1.14-d)
+            let dx = p.y*slip
+            let dy = -p.x*slip
+            let k = 2*(row*(n+1)+col)
+            point_at(mut out,GLASS_BODY+k,p.x-0.31*dx,p.y-0.31*dy)
+            point_at(mut out,GLASS_COLOUR+k,p.x+0.69*dx,p.y+0.69*dy)
+        }
+    }
+    let id: i32 = if f.effect == 9 { 31 } else if f.effect == 10 { 32 } else { 30 }
+    let dye = 0.31+0.065*std.f32.sin(2.0*f.time)+0.07*g.voice+0.39*f.cancel
+    art_mesh(mut out,id,n,GLASS_BODY,1.0,0)
+    art_mesh(mut out,id,n,GLASS_COLOUR,dye,f.color)
+}
+
+// Sweep a pair of facets out from behind each flute, sharing a bright
+// refracting edge. Only the exposed tips are visible around the finger.
+fn glass_facets(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32]) {
+    let count: u64 = if f.mini { 13 } else { 21 }
+    for i in 0..count {
+        let a = 2.0*std.f32.PI*i.to_f32()/count.to_f32()
+        let wave = 0.5+0.5*std.f32.sin(5.0*a+3.0*f.time+0.9*std.f32.cos(3.0*a))
+        let echo = g.live*echo_at(samples,0.47+0.46*std.f32.cos(3.0*a))
+        let power = unit(0.57*wave+0.72*echo+0.39*g.voice)
+        let tip = 0.745+0.075*f.open+0.165*power
+        let angle = a+0.5*f.time+0.38*f.open+0.07*wave
+        let alpha = f.open*(0.42+0.58*power)*(1.0-f.cancel)
+        let cold = blend(0x74f7ff,0xff93df,0.5+0.5*std.f32.sin(3.0*a+f.time))
+        for side in 0..2 {
+            let k = GLASS_EDGE+48*i+24*side
+            let width = if side == 0 { -0.07-0.09*wave } else { 0.08+0.04*power }
+            for j in 0..6 {
+                let t = j.to_f32()/5.0
+                let d = r*mix(0.61,tip,t)
+                let u = angle+t*(0.25+0.22*power)+0.05*t*t
+                let v = u+width*(1.0-t)
+                point_at(mut out,k+2*j,d*std.f32.cos(u),d*std.f32.sin(u))
+                point_at(mut out,k+22-2*j,d*std.f32.cos(v),d*std.f32.sin(v))
+            }
+            let rgb = if side == 0 { blend(cold,f.color,0.3) } else { blend(f.color,WHITE,0.54) }
+            emit(mut out,22,k.to_f32(),24.0,0.0,0.0,0.0,rgb,alpha*0.63,0.0)
+            if side == 0 {
+                // Each Canvas command owns its path, including the lit edge.
+                let edge = GLASS_EDGE+48*count+12*i
+                for j in 0..12 { out[edge+j] = out[k+j] }
+                emit(mut out,21,edge.to_f32(),12.0,0.0,0.0,r*0.011,WHITE,alpha*0.85,0.0)
+            }
+        }
+    }
+}
+
+// Three nested, tapered layers per fold. Move them counter to the glass.
+fn glass_veil(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32]) {
+    for i in 0..4 {
+        let a = 0.5*std.f32.PI*i.to_f32()-f.time
+        let cold = if i%2 == 0 { 0x54fddb } else { 0xb47cff }
+        let alpha = (0.31+0.48*f.open+0.21*g.voice)*(1.0-f.cancel)
+        for j in 0..26 {
+            let t = j.to_f32()/25.0
+            let u = a+2.28*t
+            let echo = g.live*echo_at(samples,0.46+0.44*std.f32.cos(2.0*u))
+            let fold = std.f32.sin(4.0*u+7.0*f.time+t)
+            let d = 0.622+0.119*f.open+0.10*fold+0.079*echo
+            let width = (0.071+0.044*echo+0.039*g.voice)*std.f32.sin(std.f32.PI*t)
+            let x = r*std.f32.cos(u)
+            let y = r*std.f32.sin(u)
+            for layer in 0..3 {
+                let k = GLASS_EDGE+312*i+104*layer
+                let span = width*(if layer == 0 { 1.0 } else if layer == 1 { 0.39 } else { 0.094 })
+                let center = d+width*0.21*layer.to_f32()
+                let high = unit(center+span)
+                let low = center-span
+                point_at(mut out,k+2*j,x*high,y*high)
+                point_at(mut out,k+102-2*j,x*low,y*low)
+            }
+        }
+        let start = GLASS_EDGE+312*i
+        emit(mut out,22,start.to_f32(),104.0,0.0,0.0,0.0,blend(cold,f.color,0.34),alpha*0.27,0.0)
+        emit(mut out,22,(start+104).to_f32(),104.0,0.0,0.0,0.0,cold,alpha*0.48,0.0)
+        emit(mut out,22,(start+208).to_f32(),104.0,0.0,0.0,0.0,WHITE,alpha*0.84,0.0)
+    }
+}
+
+// Follow the fluted outer contour of each mould in its undeformed
+// coordinates so the small caustics stay attached as the glass turns.
+fn glass_rim(a: f32, veil: bool) -> f32 {
+    if veil {
+        return 0.814+0.096*std.f32.sin(5.0*a-1.6)-0.095*std.f32.sin(2.0*a+0.26)
+            -0.04*std.f32.cos(3.0*a)
+    }
+    0.865+0.113*std.f32.cos(3.0*a+2.6)+0.038*std.f32.cos(2.0*a-0.9)
+        +0.028*std.f32.sin(5.0*a+0.6)+0.048*std.f32.cos(a)-0.058*std.f32.sin(a)
+}
+
+fn glass_fire(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32]) {
+    let count: u64 = if f.mini { 7 } else { 13 }
+    for i in 0..count {
+        let j = i.to_f32()
+        let a = j*2.399963+g.hand*0.5*f.time+0.15*std.f32.cos(j+2.0*f.time)
+        let pulse = sq(0.5+0.5*std.f32.cos(3.0*a-6.0*f.time+j))
+        let age = 0.92*j/count.to_f32()
+        let echo = g.live*echo_at(samples,age)
+        let power = unit(pulse*(0.4+0.34*f.open)+0.84*echo+0.36*g.voice+0.2*f.decode)
+        if power < 0.04 { continue }
+        let d = glass_rim(a,f.effect == 9)-0.025-0.11*(1.0-pulse)
+        let p = glass_point(f,g,d,a,r)
+        let room = r-std.num.max(std.f32.abs(p.x),std.f32.abs(p.y))
+        let spread = std.num.min(room,r*(0.09+0.10*power))
+        let rgb = if i%3 == 0 { 0x7affff } else if i%3 == 1 { f.color } else { 0xffbef8 }
+        glow(mut out,p.x,p.y,spread,spread,rgb,power*0.61)
+        glow(mut out,p.x,p.y,spread*0.34,spread*0.34,WHITE,power*0.78)
+    }
+}
+
+fn glass_pearls(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32]) {
+    let count: u64 = if f.mini { 10 } else { 17 }
+    for i in 0..count {
+        let j = i.to_f32()
+        let age = j*0.618034+f.time*(7.0+2.0*(i%5).to_f32())/(12.0*std.f32.PI)
+        let life = age-std.f32.floor(age)
+        let fade = std.f32.sin(std.f32.PI*life)
+        let echo = g.live*echo_at(samples,0.94*life)
+        let a = j*2.399963+0.57*life+0.22*std.f32.sin(2.0*f.time+j)+0.38*f.open
+        let size = (0.035+0.015*(i%4).to_f32()+0.038*echo+0.025*g.voice)*fade
+        let d = r*std.num.min(1.0-size,0.35+0.58*life+0.16*f.open+0.105*echo)
+        let h = r*size
+        let w = h*(0.91+0.08*std.f32.sin(a+5.0*f.time))
+        let alpha = fade*(0.76+0.22*f.open)*(1.0-f.cancel)
+        if h < 0.33 { continue }
+        let x = d*std.f32.cos(a)
+        let y = d*std.f32.sin(a)
+        let rim = blend(f.color,0xb6fcff,0.37+0.41*echo)
+        dot(mut out,x,y,w,0x151440,alpha*0.43)
+        orbit(mut out,x,y,w*0.9,h*0.9,0.0,h*0.2,rim,alpha)
+        glow(mut out,x+0.12*w,y+0.37*h,0.81*w,0.62*h,0x78edff,alpha*0.82)
+        glow(mut out,x-0.31*w,y-0.39*h,0.65*w,0.49*h,WHITE,alpha)
+        dot(mut out,x-0.38*w,y-0.43*h,0.18*h,WHITE,alpha)
+    }
+}
+
+fn glass_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
+    if r <= 0.0 { return }
+    let g = glass_motion(f)
+    if f.effect == 4 && f.open > 0.001 { glass_facets(mut out,f,g,r,samples) }
+    glass_surface(mut out,f,g,r,samples)
+    if f.effect == 9 { glass_veil(mut out,f,g,r,samples) }
+    if f.effect == 10 { glass_pearls(mut out,f,g,r,samples) }
+    else if f.effect == 4 || f.effect == 9 { glass_fire(mut out,f,g,r,samples) }
+}

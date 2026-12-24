@@ -1,0 +1,189 @@
+namespace goccia_audio
+
+// Read the bounded 1.3 archive directly. Blood 0.0.19 std.json's number
+// scanner uses ARM-only NEON instructions in an Android build. The same
+// scalar reader runs on both ABIs and never constructs a generic JSON tree.
+struct Archive {
+    pos: u64 = 0
+}
+
+fn peek(raw: str, a: Archive) -> u8 {
+    if a.pos >= raw.len() { return 0 }
+    raw.byte(a.pos)
+}
+
+fn skip_space(raw: str, mut a: Archive) {
+    while a.pos < raw.len() {
+        let c = raw.byte(a.pos)
+        if c != 32 && c != 9 && c != 10 && c != 13 { break }
+        a.pos += 1
+    }
+}
+
+fn consume(raw: str, mut a: Archive, token: u8) -> bool {
+    skip_space(raw,mut a)
+    if peek(raw,a) != token { return false }
+    a.pos += 1
+    true
+}
+
+fn require_byte(raw: str, mut a: Archive, token: u8) fails { std.Malformed } {
+    if !consume(raw,mut a,token) { fail std.Malformed { at:a.pos } }
+}
+
+fn hex_digit(c: u8, pos: u64) -> u32 fails { std.Malformed } {
+    if c >= '0' && c <= '9' { return (c-'0').to_u32() }
+    if c >= 'a' && c <= 'f' { return (c-'a').to_u32()+10 }
+    if c >= 'A' && c <= 'F' { return (c-'A').to_u32()+10 }
+    fail std.Malformed { at:pos }
+}
+
+fn escape_unit(raw: str, mut a: Archive) -> u32 fails { std.Malformed } {
+    let value: u32 = 0
+    for i in 0..4 {
+        value = value*16+hex_digit(peek(raw,a),a.pos)?
+        a.pos += 1
+    }
+    value
+}
+
+fn unicode_escape(raw: str, mut a: Archive) -> u32 fails { std.Malformed } {
+    let first = escape_unit(raw,mut a)?
+    if first < 0xd800 || first > 0xdfff { return first }
+    if first >= 0xdc00 { fail std.Malformed { at:a.pos } }
+    if a.pos+2 > raw.len() || raw.byte(a.pos) != '\\' || raw.byte(a.pos+1) != 'u' {
+        fail std.Malformed { at:a.pos }
+    }
+    a.pos += 2
+    let second = escape_unit(raw,mut a)?
+    if second < 0xdc00 || second > 0xdfff { fail std.Malformed { at:a.pos } }
+    0x10000+(first-0xd800)*1024+(second-0xdc00)
+}
+
+fn escaped(raw: str, mut a: Archive) -> u32 fails { std.Malformed } {
+    let c = peek(raw,a)
+    a.pos += 1
+    match c {
+        '"' => 34,
+        '/' => 47,
+        '\\' => 92,
+        'b' => 8,
+        'f' => 12,
+        'n' => 10,
+        'r' => 13,
+        't' => 9,
+        'u' => unicode_escape(raw,mut a)?,
+        _ => { fail std.Malformed { at:a.pos } }
+    }
+}
+
+fn quoted(raw: str, mut a: Archive) -> str fails { std.Malformed } {
+    require_byte(raw,mut a,'"')?
+    let text = std.bytes.Bytes.new()
+    let start = a.pos
+    while a.pos < raw.len() {
+        let c = raw.byte(a.pos)
+        if c < 32 { fail std.Malformed { at:a.pos } }
+        if c == '"' {
+            text.push_str(raw[start..a.pos])
+            a.pos += 1
+            return std.text.from_utf8_lossy(text)
+        }
+        if c == '\\' {
+            text.push_str(raw[start..a.pos])
+            a.pos += 1
+            let scalar = escaped(raw,mut a)?
+            let _ = text.push_scalar(scalar)
+            start = a.pos
+        } else {
+            a.pos += 1
+        }
+    }
+    fail std.Malformed { at:a.pos }
+}
+
+fn timestamp(raw: str, mut a: Archive) -> i64 fails { std.Malformed } {
+    skip_space(raw,mut a)
+    let start = a.pos
+    let value: i64 = 0
+    while a.pos < raw.len() {
+        let c = raw.byte(a.pos)
+        if c < '0' || c > '9' { break }
+        if a.pos-start >= 15 { fail std.Malformed { at:a.pos } }
+        value = value*10+(c-'0').to_i64()
+        a.pos += 1
+    }
+    if start == a.pos { fail std.Malformed { at:start } }
+    value
+}
+
+fn read_note(raw: str, mut a: Archive) -> Note fails { std.Malformed } {
+    require_byte(raw,mut a,'{')?
+    let text = ""
+    let model = ""
+    let date: i64 = -1
+    let has_text = false
+    let has_model = false
+    for i in 0..3 {
+        if i != 0 { require_byte(raw,mut a,',')? }
+        let key = quoted(raw,mut a)?
+        require_byte(raw,mut a,':')?
+        if key == "text" && !has_text {
+            text = quoted(raw,mut a)?
+            has_text = true
+        } else if key == "model" && !has_model {
+            model = quoted(raw,mut a)?
+            has_model = true
+        } else if key == "date" && date < 0 {
+            date = timestamp(raw,mut a)?
+        } else {
+            fail std.Malformed { at:a.pos }
+        }
+    }
+    require_byte(raw,mut a,'}')?
+    Note { text,date,model }
+}
+
+fn read_notes(raw: str) -> Vec<Note> fails { std.Malformed } {
+    let a = Archive {}
+    let rows: Vec<Note> = []
+    require_byte(raw,mut a,'[')?
+    if !consume(raw,mut a,']') {
+        while rows.len() < 50 {
+            let note = read_note(raw,mut a)?
+            rows.push(move note)
+            if consume(raw,mut a,']') { break }
+            require_byte(raw,mut a,',')?
+            if rows.len() == 50 { fail std.Malformed { at:a.pos } }
+        }
+    }
+    skip_space(raw,mut a)
+    if a.pos != raw.len() { fail std.Malformed { at:a.pos } }
+    rows
+}
+
+fn save_archive(notes: Vec<Note>, mut bytes: std.bytes.Bytes) {
+    let options = std.json.PutStrOptions { escape_del:false,escape_non_ascii:false }
+    bytes.push_byte('[')
+    for i in 0..notes.len() {
+        if i > 0 { bytes.push_byte(',') }
+        bytes.push_str("{\"text\":")
+        std.json.push_str_with(mut bytes,notes[i].text,options)
+        bytes.push_str(",\"date\":")
+        bytes.push_i64(notes[i].date)
+        bytes.push_str(",\"model\":")
+        std.json.push_str_with(mut bytes,notes[i].model,options)
+        bytes.push_byte('}')
+    }
+    bytes.push_byte(']')
+}
+
+test "journal round trips line breaks, escapes and surrogate pairs" {
+    let raw = r#"[{"date":1709164800000,"text":"\ud83d\udca7 \"ciao\"\nè","model":"tiny"}]"#
+    let rows = read_notes(raw)?
+    let bytes = std.bytes.Bytes.new()
+    save_archive(rows,mut bytes)
+    let loaded = read_notes(bytes.to_str()?)?
+    assert loaded[0].text == "💧 \"ciao\"\nè"
+    assert loaded[0].date == 1709164800000
+}

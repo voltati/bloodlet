@@ -1,0 +1,11 @@
+<resources>
+    <color name="launcher_background">#101016</color>
+    <style name="GocciaTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">#90ADFF</item>
+    </style>
+    <string name="automatic">Bloodlet · Automatic dictation</string>
+    <string name="insertion">Bloodlet uses Accessibility to find the active text field and display the drop over other apps. It skips fields marked as passwords. Direct insertion reads and updates text at the cursor without saving or sending the contents of the field.</string>
+</resources>

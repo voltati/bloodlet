@@ -1,0 +1,125 @@
+namespace goccia_audio
+
+// Each batch is one Canvas draw, with the point coordinates in the spare
+// region below the mesh. The largest glass frame uses 7*76*4 floats.
+const POINTS_START: u64 = 5600
+const DRAW_POINTS: i32 = 18
+const DRAW_LINES: i32 = 19
+const BRIGHTNESSES: u64 = 32
+
+fn point_group(light: f32) -> u64 {
+    std.f32.round(unit(light)*(BRIGHTNESSES-1).to_f32()).to_u64()
+}
+
+fn point_at(mut out: [f32], slot: u64, x: f32, y: f32) {
+    out[slot] = x
+    out[slot+1] = y
+}
+
+@derive(Copy)
+struct DotGrid {
+    pitch: f32
+    radius: f32
+    opacity: f32
+    color: i32
+}
+
+// Quantize only the choice of batch. The mean colour and diameter in
+// each group use all the samples, including partially lit edge pixels.
+fn dot_pass(mut out: [f32], dots: [f32], grid: DotGrid, halo: bool, base: u64) -> u64 {
+    let counts: [u64; 32] = [0; 32]
+    let offsets: [u64; 32] = [0; 32]
+    let light_sum: [f32; 32] = [0.0; 32]
+    let radius_sum: [f32; 32] = [0.0; 32]
+    let count = dots.len()/3
+    for i in 0..count {
+        let k = 3*i
+        let light = dots[k]
+        if halo && light <= 0.24 { continue }
+        if dots[k+1] <= 0.0 { continue }
+        let group = point_group(light)
+        counts[group] += 1
+        light_sum[group] += light
+        radius_sum[group] += dots[k+1]
+    }
+    let cursor = base
+    for i in 0..BRIGHTNESSES {
+        if counts[i] == 0 { continue }
+        let n = counts[i].to_f32()
+        let power = light_sum[i]/n
+        let r = if halo { 2.15 } else { radius_sum[i]/n }
+        let alpha = if halo { power*0.157 } else { 1.0 }
+        let rgb = if halo { grid.color } else { blend(0x29292d,grid.color,power) }
+        emit(mut out,DRAW_POINTS,cursor.to_f32(),n*2.0,0.0,0.0,
+             2.0*grid.radius*r,rgb,alpha*grid.opacity,0.0)
+        offsets[i] = cursor
+        cursor += counts[i]*2
+    }
+    for i in 0..count {
+        let k = 3*i
+        if halo && dots[k] <= 0.24 { continue }
+        if dots[k+1] <= 0.0 { continue }
+        let group = point_group(dots[k])
+        let y = ((i%7).to_f32()-3.0)*grid.pitch
+        point_at(mut out,offsets[group],dots[k+2],y)
+        offsets[group] += 2
+    }
+    cursor
+}
+
+fn dot_batches(mut out: [f32], dots: [f32], grid: DotGrid) {
+    if grid.opacity <= 0.0 || grid.radius <= 0.0 { return }
+    let next = dot_pass(mut out,dots,grid,true,POINTS_START)
+    let _ = dot_pass(mut out,dots,grid,false,next)
+}
+
+@derive(Copy)
+struct Strand {
+    blue: i32
+    violet: i32
+    strength: f32
+    width: f32
+    extent: f32
+}
+
+fn strand_batch(mut out: [f32], strand: Strand, start: u64, end: u64, x: f32) {
+    let distance = std.f32.abs(x)
+    let fade = 1.0-smooth((distance-strand.extent+0.62)/0.62)
+    let mask = smooth((1.0-distance)/0.18)
+    let alpha = strand.strength*fade*(0.54+mask*0.33)
+    let rgb = blend(strand.blue,strand.violet,unit(x*0.5+0.5))
+    emit(mut out,DRAW_LINES,start.to_f32(),(end-start).to_f32(),
+         0.0,0.0,strand.width,rgb,alpha,0.0)
+}
+
+fn strand_points(mut out: [f32], f: Frame, g: Lens, line: Strand,
+                 offset: f32, steps: u64, base: u64) {
+    let stride: u64 = if f.mini { 3 } else { 4 }
+    let last_x: f32 = 0.0
+    let last_y: f32 = 0.0
+    let left = -line.extent
+    let start = base
+    let dest = start
+    for j in 0..=steps {
+        let x = line.extent*(2.0*j.to_f32()/steps.to_f32()-1.0)
+        let abs_x = std.f32.abs(x)
+        let bend = 1.0-smooth((abs_x-0.54)/0.48)
+        let sample_x = x*(1.0-0.42*bend)
+        let wave_y = transmitted_curve(sample_x,f.time,offset)
+        let mask = smooth((1.0-abs_x)/0.18)
+        let u = x*g.radius
+        let v = wave_y*g.radius*(1.0+0.5*mask)
+        if j != 0 {
+            point_at(mut out,dest,last_x,last_y)
+            point_at(mut out,dest+2,u,v)
+            dest += 4
+            if j%stride == 0 || j == steps {
+                strand_batch(mut out,line,start,dest,(left+x)*0.5)
+                start = dest
+                left = x
+            }
+        }
+        last_x = u
+        last_y = v
+    }
+}

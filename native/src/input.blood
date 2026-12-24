@@ -1,0 +1,154 @@
+namespace goccia_audio
+
+// Pointer positions are relative to the View except for drag deltas,
+// which must remain stable when the window moves under the finger.
+const X: u64 = 33
+const Y: u64 = 34
+const RAW_X: u64 = 35
+const RAW_Y: u64 = 36
+const TOUCH_MODE: u64 = 37
+const ORIGIN_X: u64 = 38
+const ORIGIN_Y: u64 = 39
+const DRAGGING: u64 = 40
+const DX: u64 = 41
+const DY: u64 = 42
+const HOLD_DELAY: u64 = 43
+const ELIGIBLE: u64 = 44
+
+fn inside(s: [f32]) -> bool {
+    let x = s[X]-s[W]*0.5
+    let y = s[Y]-s[H]*0.5
+    if s[MINI] == 1.0 { return true }
+    if s[STAGE] != IDLE {
+        if std.f32.abs(y) <= 40.0 && std.f32.abs(x) <= pill(s)*0.5 { return true }
+        return x*x+y*y <= sq(art_radius(s))
+    }
+    let radius = art_radius(s)+10.0
+    if s[ART] == 1.0 { return std.num.max(std.f32.abs(x),std.f32.abs(y)) <= radius }
+    return x*x+y*y <= radius*radius
+}
+
+fn down(mut s: [f32]) -> i32 {
+    start_pointer(mut s)
+    s[DRAGGING] = 0.0
+    s[HOLDING] = 0.0
+    s[ORIGIN_X] = s[RAW_X]
+    s[ORIGIN_Y] = s[RAW_Y]
+    s[DISCARDING] = 0.0
+    s[HOLD_DELAY] = 0.0
+    s[ELIGIBLE] = if inside(s) { 1.0 } else { 0.0 }
+    if s[STAGE] == DECODING { return -1 }
+    if s[ELIGIBLE] == 0.0 && s[STAGE] != IDLE { return -1 }
+    if s[STAGE] == LISTENING && std.f32.abs(s[Y]-s[H]*0.5) <= 32.0
+        && s[X] < (s[W]-pill(s))*0.5+57.0 {
+        s[DISCARDING] = 1.0
+    }
+    s[PRESSED] = s[ELIGIBLE]
+    if s[STAGE] == IDLE && s[TOUCH_MODE] == 1.0 && s[PRESSED] == 1.0 {
+        s[HOLD_DELAY] = 180.0
+    }
+    0
+}
+
+fn motion(mut s: [f32]) -> i32 {
+    let dx = s[RAW_X]-s[ORIGIN_X]
+    let dy = s[RAW_Y]-s[ORIGIN_Y]
+    if s[HOLDING] == 1.0 {
+        let threshold: f32 = if s[DISCARDING] == 1.0 { -40.0 } else { -55.0 }
+        let armed: f32 = if dy < threshold { 1.0 } else { 0.0 }
+        if s[DISCARDING] != armed {
+            s[DISCARDING] = armed
+            return -3
+        }
+        return 0
+    }
+    if dx*dx+dy*dy > 36.0 {
+        s[DRAGGING] = 1.0
+        s[PRESSED] = 0.0
+    }
+    if s[DRAGGING] == 1.0 && s[STAGE] == IDLE {
+        if s[MINI] == 1.0 {
+            s[DX] = dx
+            s[DY] = dy
+            s[ORIGIN_X] = s[RAW_X]
+            s[ORIGIN_Y] = s[RAW_Y]
+            return -2
+        }
+        if std.f32.abs(dx) > std.f32.abs(dy)*1.5 {
+            follow_pointer(mut s,dx)
+            return -4
+        }
+    }
+    0
+}
+
+fn release(mut s: [f32], interrupted: bool) -> i32 {
+    end_pointer(mut s,interrupted)
+    s[PRESSED] = 0.0
+    let cancel = interrupted || s[DISCARDING] == 1.0
+    s[DISCARDING] = 0.0
+    if s[HOLDING] == 1.0 {
+        s[HOLDING] = 0.0
+        return if cancel { 52 } else { 51 }
+    }
+    if interrupted { return 0 }
+    if s[DRAGGING] == 1.0 {
+        let dx = s[RAW_X]-s[ORIGIN_X]
+        let dy = s[RAW_Y]-s[ORIGIN_Y]
+        return swipe_action(s,dx,dy)
+    }
+    if s[ELIGIBLE] == 0.0 { return 0 }
+    if s[STAGE] == LISTENING { return if cancel { 52 } else { 51 } }
+    if s[STAGE] == IDLE && s[TOUCH_MODE] == 1.0 { return 58 }
+    50
+}
+
+fn touch(op: i32, mut s: [f32]) -> i32 {
+    match op {
+        POINTER_DOWN => down(mut s),
+        POINTER_UP => release(mut s,false),
+        POINTER_MOVE => motion(mut s),
+        POINTER_CANCEL => release(mut s,true),
+        LONG_PRESS => {
+            if s[PRESSED] == 1.0 && s[DRAGGING] == 0.0 && s[STAGE] == IDLE {
+                s[HOLDING] = 1.0
+                return 50
+            }
+            0
+        },
+        ACCESSIBLE_CLICK => {
+            if s[STAGE] == LISTENING { return 51 }
+            if s[STAGE] == IDLE { return 50 }
+            0
+        },
+        _ => {
+            s[REVEAL_START] = s[PRESENCE]
+            s[REVEAL] = if op == HIDE_BUTTON { 0.0 } else { 1.0 }
+            s[REVEAL_AGE] = 0.0
+            if op == HIDE_BUTTON {
+                s[PRESSED] = 0.0
+                s[HOLDING] = 0.0
+                s[POINTER_ACTIVE] = 0.0
+            }
+            0
+        }
+    }
+}
+
+test "cancel has hysteresis and may be reversed before release" {
+    let s: Vec<f32> = []
+    for i in 0..64 { s.push(0.0) }
+    s[MINI] = 1.0
+    s[TOUCH_MODE] = 1.0
+    assert down(mut s) == 0
+    assert touch(-7,mut s) == 50
+    s[STAGE] = LISTENING
+    s[RAW_Y] = -56.0
+    assert motion(mut s) == -3
+    s[RAW_Y] = -45.0
+    assert motion(mut s) == 0
+    assert s[DISCARDING] == 1.0
+    s[RAW_Y] = -39.0
+    assert motion(mut s) == -3
+    assert release(mut s,false) == 51
+}

@@ -1,0 +1,210 @@
+namespace goccia_audio
+
+// Strict, bounded JSON for imported themes. Reuse the archive's UTF-8 and
+// surrogate handling. The flat table lets us skip a whole subtree in O(1).
+struct ThemeField {
+    key: str
+    kind: i32
+    text: str
+    value: f32
+    end: u64
+    start_byte: u64
+    end_byte: u64
+}
+
+fn theme_check(ok: bool, pos: u64) fails { std.Malformed } {
+    if !ok { fail std.Malformed { at:pos } }
+}
+
+fn theme_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn theme_decimal(raw: str, mut a: Archive) -> f32 fails { std.Malformed } {
+    let sign: f64 = 1.0
+    if peek(raw,a) == '-' { sign = -1.0; a.pos += 1 }
+    let zero = peek(raw,a) == '0'
+    let start = a.pos
+    let v: f64 = 0.0
+    while theme_digit(peek(raw,a)) {
+        v = v*10.0+(peek(raw,a)-'0').to_f64()
+        a.pos += 1
+    }
+    theme_check(a.pos > start && (!zero || a.pos == start+1),a.pos)?
+    if peek(raw,a) == '.' {
+        a.pos += 1
+        theme_check(theme_digit(peek(raw,a)),a.pos)?
+        let fraction: f64 = 0.1
+        while theme_digit(peek(raw,a)) {
+            v += (peek(raw,a)-'0').to_f64()*fraction
+            fraction *= 0.1
+            a.pos += 1
+        }
+    }
+    if peek(raw,a) == 'e' || peek(raw,a) == 'E' {
+        a.pos += 1
+        let negative = peek(raw,a) == '-'
+        if negative || peek(raw,a) == '+' { a.pos += 1 }
+        theme_check(theme_digit(peek(raw,a)),a.pos)?
+        let power: u64 = 0
+        while theme_digit(peek(raw,a)) {
+            power = power*10+(peek(raw,a)-'0').to_u64()
+            theme_check(power <= 324,a.pos)?
+            a.pos += 1
+        }
+        for i in 0..power {
+            if negative { v *= 0.1 } else { v *= 10.0 }
+        }
+    }
+    theme_check(v <= 60000.0,a.pos)?
+    (sign*v).to_f32()
+}
+
+fn theme_read(raw: str, mut a: Archive, mut fields: Vec<ThemeField>, key: str, depth: u64) fails { std.Malformed } {
+    skip_space(raw,mut a)
+    let start = a.pos
+    let first = peek(raw,a)
+    let slot = fields.len()
+    theme_check(depth <= 32 && slot < 20000,start)?
+    let kind: i32 = 1
+    let text = ""
+    let value: f32 = 0.0
+    if first == '"' {
+        kind = 2
+        text = quoted(raw,mut a)?
+    } else if first == 't' || first == 'f' {
+        kind = 3
+        let word = if first == 't' { "true" } else { "false" }
+        theme_check(raw[start..raw.len()].starts_with(word),start)?
+        a.pos += word.len()
+        if first == 't' { value = 1.0 }
+    } else if first == '{' || first == '[' {
+        kind = if first == '{' { 4 } else { 5 }
+        a.pos += 1
+    } else {
+        value = theme_decimal(raw,mut a)?
+    }
+    fields.push(ThemeField { key:key.clone(),kind,text,value,end:0,start_byte:start,end_byte:0 })
+    if kind >= 4 {
+        let closing: u8 = if kind == 4 { '}' } else { ']' }
+        let count: u64 = 0
+        if !consume(raw,mut a,closing) {
+            while true {
+                let name = ""
+                if kind == 4 {
+                    name = quoted(raw,mut a)?
+                    require_byte(raw,mut a,':')?
+                    let j = slot+1
+                    while j < fields.len() {
+                        theme_check(fields[j].key != name,a.pos)?
+                        j = fields[j].end
+                    }
+                }
+                count += 1
+                theme_check(count <= 384,a.pos)?
+                theme_read(raw,mut a,mut fields,name,depth+1)?
+                if consume(raw,mut a,closing) { break }
+                require_byte(raw,mut a,',')?
+            }
+        }
+        fields[slot].value = count.to_f32()
+    }
+    let end = fields.len()
+    fields[slot].end = end
+    fields[slot].end_byte = a.pos
+}
+
+fn theme_table(raw: str) -> Vec<ThemeField> fails { std.Malformed } {
+    let a = Archive {}
+    let fields: Vec<ThemeField> = []
+    theme_check(raw.len() <= 65536,0)?
+    theme_read(raw,mut a,mut fields,"",0)?
+    skip_space(raw,mut a)
+    theme_check(a.pos == raw.len() && fields[0].kind == 4,a.pos)?
+    fields
+}
+
+// Slot zero is the root, never a property.
+fn prop(t: Vec<ThemeField>, obj: u64, name: str) -> u64 {
+    let i = obj+1
+    while i < t[obj].end {
+        if t[i].key == name { return i }
+        i = t[i].end
+    }
+    0
+}
+
+fn choice_id(options: str, key: str) -> i32 {
+    let start: u64 = 0
+    let n: i32 = 0
+    for i in 0..=options.len() {
+        if i == options.len() || options.byte(i) == ' ' {
+            if options[start..i] == key { return n }
+            start = i+1
+            n += 1
+        }
+    }
+    -1
+}
+
+fn theme_keys(t: Vec<ThemeField>, obj: u64, accepted: str) fails { std.Malformed } {
+    theme_check(t[obj].kind == 4,t[obj].start_byte)?
+    let i = obj+1
+    while i < t[obj].end {
+        theme_check(choice_id(accepted,t[i].key) >= 0,t[i].start_byte)?
+        i = t[i].end
+    }
+}
+
+fn theme_choice(t: Vec<ThemeField>, obj: u64, name: str, options: str, fallback: i32) -> i32 fails { std.Malformed } {
+    let i = prop(t,obj,name)
+    if i == 0 && fallback >= 0 { return fallback }
+    let id = choice_id(options,t[i].text)
+    theme_check(t[i].kind == 2 && id >= 0,t[i].start_byte)?
+    id
+}
+
+fn theme_num(t: Vec<ThemeField>, i: u64, low: f32, high: f32) -> f32 fails { std.Malformed } {
+    let v = t[i].value
+    theme_check(t[i].kind == 1 && v >= low && v <= high,t[i].start_byte)?
+    v
+}
+
+fn theme_option(t: Vec<ThemeField>, obj: u64, name: str, fallback: f32, low: f32, high: f32) -> f32 fails { std.Malformed } {
+    let i = prop(t,obj,name)
+    if i == 0 { return fallback }
+    theme_num(t,i,low,high)?
+}
+
+fn theme_bool(t: Vec<ThemeField>, obj: u64, name: str, fallback: f32) -> f32 fails { std.Malformed } {
+    let i = prop(t,obj,name)
+    if i == 0 { return fallback }
+    theme_check(t[i].kind == 3,t[i].start_byte)?
+    t[i].value
+}
+
+fn theme_list(t: Vec<ThemeField>, i: u64, low: u64, high: u64) -> u64 fails { std.Malformed } {
+    theme_check(t[i].kind == 5 && t[i].value >= low.to_f32() && t[i].value <= high.to_f32(),t[i].start_byte)?
+    t[i].value.to_u64()
+}
+
+fn valid_pack(t: Vec<ThemeField>) fails { std.Malformed } {
+    theme_keys(t,0,"version name home floating")?
+    let version = prop(t,0,"version")
+    let _ = theme_num(t,version,1.0,1.0)?
+    theme_check(t[version].end_byte == t[version].start_byte+1,t[version].start_byte)?
+    let i = prop(t,0,"name")
+    let size: u64 = 0
+    for c in t[i].text.chars() {
+        theme_check(c >= 32 && (c < 127 || c > 159),t[i].start_byte)?
+        size += 1
+        if c > 65535 { size += 1 }
+    }
+    theme_check(size <= 36 && !t[i].text.trim().is_empty(),t[i].start_byte)?
+    theme_check(prop(t,0,"home") != 0 && prop(t,0,"floating") != 0,0)?
+}
+
+test "theme fields are ordered independently and decoded strictly" {
+    let t = theme_table(r#"{"name":"Blu","home":{"gain":1.5e-1},"version":1,"floating":{}}"#)?
+    valid_pack(t)?
+    let gain = theme_option(t,prop(t,0,"home"),"gain",0.0,0.0,3.0)?
+    assert std.f32.abs(gain-0.15) < 0.00001
+}

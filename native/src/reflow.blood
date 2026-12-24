@@ -1,0 +1,243 @@
+namespace goccia_audio
+
+// Android measures glyphs using the real typeface, locale, font fallback
+// and system scaling. Blood uses the returned pixel heights to move both
+// the controls and their Canvas decoration, without scaling the icons.
+const REFLOW: i32 = -35
+const LAST_WIDGET: u64 = 35
+const MEASURED_WIDGET: u64 = 36
+const MEASURED_HEIGHT: u64 = 37
+
+fn move_shapes(mut out: [f32], edge: f32, delta: f32, row_start: f32) {
+    let p: u64 = 2
+    let limit = out[0].to_u64()
+    while p < limit {
+        let op = out[p].to_i32()
+        let top = out[p+2]
+        if top > row_start && top < edge {
+            out[p+2] += delta*0.5
+            if op == 1 { out[p+4] += delta*0.5 }
+        } else if op == 1 {
+            if top >= edge { out[p+2] += delta }
+            if out[p+4] >= edge { out[p+4] += delta }
+        } else if top >= edge {
+            out[p+2] += delta
+        } else if op == 2 || op == 3 {
+            let bottom = top+out[p+4]
+            if bottom > edge { out[p+4] += delta }
+        }
+        p += 9
+    }
+}
+
+fn grow_paragraph(s: [f32], mut out: [f32]) -> i32 {
+    let start = s[MEASURED_WIDGET].to_u64()
+    let end = s[LAST_WIDGET].to_u64()
+    let density = s[DEVICE_SCALE]
+    if density <= 0.0 || end > out.len() { return -1 }
+    if start < s[FIRST_WIDGET].to_u64() || start+WIDGET_SIZE > end { return -1 }
+    if out[start] != PARAGRAPH.to_f32() { return -1 }
+    if out[0] > s[FIRST_WIDGET] { return -1 }
+    let old = out[start+4]
+    let setting = s[PAGE] == SETTINGS && out[start+9].to_u64() < end
+    let padding: f32 = if setting { 2.0 } else { 8.0 }
+    let need = s[MEASURED_HEIGHT]+std.f32.ceil(padding*density)
+    if need <= old { return 0 }
+    let edge = out[start+2]+old
+    let growth = need-old
+    let row_start = edge
+    let next = out[start+9].to_u64()
+    while next < end {
+        if next+WIDGET_SIZE > end { return -1 }
+        if out[next+2] >= edge {
+            out[next+2] += growth
+        } else if setting && out[next] == TARGET.to_f32() && out[next+2]+out[next+4] >= edge {
+            // Text precedes the Android hit target. Grow it before the host
+            // installs it, and keep the switch/chevron centred in the row.
+            let top = out[next+2]
+            // Cut within the bottom padding, above the panel's inset stroke.
+            edge = top+out[next+4]-2.0*density
+            out[next+4] += growth
+            row_start = top+density
+        }
+        let after = out[next+9].to_u64()
+        if after <= next { return -1 }
+        next = after
+    }
+    move_shapes(mut out,(edge-0.5)/density,growth/density,row_start/density)
+    out[start+4] = need
+    out[1] += growth
+    1
+}
+
+const SETTINGS_PAD: f32 = 16.0
+const SETTINGS_GAP: f32 = 14.0
+
+// Keep the divider, both labels and the header on the same text axis.
+fn settings_text(l: Layout, wrap: bool) -> f32 {
+    if l.right-l.left < 280.0 || wrap { return l.left+SETTINGS_PAD }
+    l.left+SETTINGS_PAD+34.0+12.0
+}
+
+fn setting_label(mut out: [f32], wrap: bool, x: f32, top: f32, w: f32, h: f32,
+                 size: f32, weight: i32, color: i32, text: str) {
+    if wrap {
+        emit(mut out,PARAGRAPH,x,top,w,h,size,color,weight.to_f32(),text.len().to_f32())
+        write(mut out,text)
+    } else {
+        label(mut out,x,top,w,h,size,weight,color,0,text)
+    }
+}
+
+fn stacked_row(mut out: [f32], l: Layout, top: f32, height: f32,
+               symbol: i32, title: str, subtitle: str, action: i32, toggled: f32) {
+    let wrap = height > 68.0
+    let x = settings_text(l,wrap)
+    let y = top+height*0.5
+    let right = l.right-SETTINGS_PAD
+    let trailing: f32 = if toggled >= 0.0 { 60.0 } else { 24.0 }
+    let width = right-x-trailing
+    let block = height-24.0
+    let title_height = block*0.52
+    if action != 30 && action != 16 && action != 33 {
+        line(mut out,x,top,right,top,0.8,EDGE,1.0)
+    }
+    if x > l.left+SETTINGS_PAD { icon(mut out,symbol,l.left+SETTINGS_PAD+17.0,y,l.accent) }
+    if subtitle.is_empty() {
+        setting_label(mut out,wrap,x,top+8.0,width,height-16.0,16.0,600,INK,title)
+    } else {
+        setting_label(mut out,wrap,x,top+12.0,width,title_height,16.0,600,INK,title)
+        setting_label(mut out,wrap,x,top+12.0+title_height,width,block-title_height,14.0,500,GRAY,subtitle)
+    }
+    if toggled >= 0.0 {
+        switch_track(mut out,right-24.0,y,toggled,l.accent)
+    } else {
+        chevron(mut out,right-8.0,y,1.0)
+    }
+    hit(mut out,l.left,top,l.right-l.left,height,action,toggled,title)
+}
+
+fn floating_sizes(mut out: [f32], l: Layout, s: [f32], top: f32, height: f32) {
+    let x = l.left+SETTINGS_PAD
+    let w = l.right-l.left-2.0*SETTINGS_PAD
+    let grid = size_grid(l,s)
+    let columns: i32 = if grid { 2 } else { 4 }
+    let track: f32 = if grid { 96.0 } else { 48.0 }
+    let y = top+height-SETTINGS_PAD-track
+    line(mut out,x,top,x+w,top,0.8,EDGE,1.0)
+    setting_label(mut out,s[FONT_SCALE] > 1.15,x,top+12.0,w,height-40.0-track,16.0,600,INK,"Dimensione nelle altre app")
+    box(mut out,x,y,w,track,15.0,0x08090e,1.0)
+    let stride = w/columns.to_f32()
+    for i in 0..4 {
+        let left = x+stride*(i.to_i32()%columns).to_f32()
+        let row_y = y+48.0*(i.to_i32()/columns).to_f32()
+        let chosen = s[FLOAT_SIZE] == i.to_f32()
+        let percent = size_percent(i.to_i32())
+        let flag: f32 = if chosen { 1.0 } else { 0.0 }
+        if chosen {
+            box(mut out,left+4.0,row_y+4.0,stride-8.0,40.0,11.0,blend(PANEL,l.accent,0.32),1.0)
+        }
+        let color = if chosen { blend(l.accent,WHITE,0.65) } else { GRAY }
+        label(mut out,left+6.0,row_y,stride-12.0,48.0,15.0,650,color,1,"${percent}%")
+        hit(mut out,left,row_y,stride,48.0,CHOOSE_SIZE+i.to_i32(),flag,"Dimensione nelle altre app: ${percent}%")
+    }
+}
+
+fn size_grid(l: Layout, s: [f32]) -> bool {
+    l.right-l.left-2.0*SETTINGS_PAD < 192.0*std.num.max(1.0,s[FONT_SCALE])
+}
+
+fn stacked_settings(mut out: [f32], l: Layout, s: [f32]) {
+    let wrap = s[FONT_SCALE] > 1.15
+    let height: f32 = if wrap { 72.0 } else { 68.0 }
+    let sizes: f32 = if size_grid(l,s) { 158.0 } else { 110.0 }
+    let clearable = s[NOTES] > 0.0 || s[ARCHIVE_ERROR] == 1.0
+    let w = l.right-l.left
+    let top: f32 = 80.0
+    panel(mut out,l.left,top,w,2.0*height)
+    let gesture = if s[HOLD] == 1.0 { "Rilascia per trascrivere" } else { "Tocca per avviare e fermare" }
+    stacked_row(mut out,l,top,height,4,"Tieni premuto per parlare",gesture,30,s[HOLD])
+    let y = top+height
+    stacked_row(mut out,l,y,height,2,"Modello",model_name(s[MODEL].to_i32()),12,-1.0)
+
+    y += height+SETTINGS_GAP
+    panel(mut out,l.left,y,w,3.0*height+sizes)
+    stacked_row(mut out,l,y,height,1,"Visibilità per app",mode_summary(s),16,-1.0)
+    y += height
+    let method = if s[DIRECT] == 1.0 { "Scrive al cursore" } else { "Copia negli appunti" }
+    stacked_row(mut out,l,y,height,5,"Inserimento diretto",method,31,s[DIRECT])
+    y += height
+    let anchor = if s[FOLLOW] == 1.0 { "Posizione automatica" } else { "Posizione manuale" }
+    stacked_row(mut out,l,y,height,0,"Sopra la tastiera",anchor,32,s[FOLLOW])
+    y += height
+    floating_sizes(mut out,l,s,y,sizes)
+
+    y += sizes+SETTINGS_GAP
+    let clear_height: f32 = if !clearable { 0.0 } else if wrap { height } else { 60.0 }
+    panel(mut out,l.left,y,w,2.0*height+clear_height)
+    stacked_row(mut out,l,y,height,3,"Salva cronologia","Ultime 50 dettature",33,s[HISTORY])
+    y += height
+    if clearable {
+        stacked_row(mut out,l,y,clear_height,6,"Svuota cronologia","",17,-1.0)
+        y += clear_height
+    }
+    stacked_row(mut out,l,y,height,7,"Informazioni",APP_VERSION,18,-1.0)
+    y += height+12.0
+    let note = "L’audio resta sul telefono e non viene salvato. Ogni dettatura dura al massimo 2 minuti."
+    emit(mut out,PARAGRAPH,l.left+SETTINGS_PAD,y,w-2.0*SETTINGS_PAD,8.0,14.0,GRAY,500.0,note.len().to_f32())
+    write(mut out,note)
+    out[1] = y+8.0+20.0
+}
+
+test "settings targets stay aligned with the panels and fit the scroll extent" {
+    let s: [f32; 64] = [0.0; 64]
+    let out: [f32; 16384] = [0.0; 16384]
+    s[PAGE] = SETTINGS
+    s[DEVICE_SCALE] = 2.75
+    s[HEIGHT] = 568.0
+    for i in 0..4 {
+        s[WIDTH] = 300.0+i.to_f32()*32.0
+        s[FONT_SCALE] = if i%2 == 0 { 2.0 } else { 1.0 }
+        s[NOTES] = if i < 2 { 0.0 } else { 1.0 }
+        s[FLOAT_SIZE] = i.to_f32()
+        let l = layout(s)
+        let end = invoke(DRAW_PAGE,mut s,mut out)
+        assert end > 0
+        let p = s[FIRST_WIDGET].to_u64()
+        let bottom: f32 = 0.0
+        let sizes: i32 = 0
+        let clears: i32 = 0
+        let edge = std.f32.round((l.left+SETTINGS_PAD)*s[DEVICE_SCALE])
+        while p < end.to_u64() {
+            if out[p] == TARGET.to_f32() {
+                let action = out[p+5].to_i32()
+                assert out[p+4] >= 48.0*s[DEVICE_SCALE]
+                if action >= CHOOSE_SIZE && action < CHOOSE_SIZE+4 {
+                    if size_grid(l,s) && sizes == 2 {
+                        assert edge == std.f32.round((l.right-SETTINGS_PAD)*s[DEVICE_SCALE])
+                        edge = std.f32.round((l.left+SETTINGS_PAD)*s[DEVICE_SCALE])
+                    }
+                    assert out[p+1] == edge
+                    assert (out[p+7] == 1.0) == (action == CHOOSE_SIZE+i.to_i32())
+                    edge += out[p+3]
+                    sizes += 1
+                } else {
+                    assert out[p+2] >= bottom
+                    assert out[p+1] == std.f32.round(l.left*s[DEVICE_SCALE])
+                    bottom = out[p+2]+out[p+4]
+                    if action == 17 { clears += 1 }
+                }
+            }
+            if out[p] == PARAGRAPH.to_f32() {
+                assert out[p+2] > bottom
+                s[MEASURED_WIDGET] = p.to_f32()
+                s[MEASURED_HEIGHT] = 248.0
+                assert grow_paragraph(s,mut out) == 1
+                assert out[1] >= out[p+2]+out[p+4]
+            }
+            p = out[p+9].to_u64()
+        }
+        assert sizes == 4 && clears == s[NOTES].to_i32()
+        assert edge == std.f32.round((l.right-SETTINGS_PAD)*s[DEVICE_SCALE])
+    }
+}

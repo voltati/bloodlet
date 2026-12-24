@@ -1,0 +1,230 @@
+namespace goccia_audio
+
+const APP_VERSION: str = "Bloodlet 1.0.0 · Blood"
+
+fn page_title(page: f32) -> str {
+    match page.to_i32() {
+        1 => "Impostazioni",
+        2 => "Modello di trascrizione",
+        3 => "Goccia automatica",
+        4 => "Cronologia",
+        5 => "Trascrizione",
+        6 => "Visibilità per app",
+        7 => "Eliminare la cronologia?",
+        _ => "Informazioni"
+    }
+}
+
+fn page_header(mut out: [f32], l: Layout, page: f32) {
+    let x = l.left+24.0
+    dot(mut out,x,39.0,23.0,PANEL,1.0)
+    chevron(mut out,x-1.0,39.0,-1.0)
+    hit(mut out,l.left,15.0,48.0,48.0,1,-1.0,"Indietro")
+    let title = page_title(page)
+    label(mut out,x+38.0,13.0,l.right-x-38.0,52.0,24.0,700,INK,0,title)
+}
+
+fn action_button(mut out: [f32], l: Layout, top: f32, action: i32,
+                 title: str, color: i32) {
+    let w = l.right-l.left
+    box(mut out,l.left,top,w,54.0,27.0,color,1.0)
+    label(mut out,l.left+10.0,top,w-20.0,54.0,16.0,700,0,1,title)
+    hit(mut out,l.left,top,w,54.0,action,-1.0,title)
+}
+
+fn paragraph(mut out: [f32], l: Layout, top: f32, height: f32, text: str) {
+    emit(mut out,16,l.left+4.0,top,l.right-l.left-8.0,height,15.0,GRAY,500.0,text.len().to_f32())
+    write(mut out,text)
+}
+
+fn settings(mut out: [f32], l: Layout, s: [f32]) {
+    stacked_settings(mut out,l,s)
+}
+
+fn models(mut out: [f32], l: Layout, s: [f32]) {
+    let imported = s[IMPORTED] >= 2.0
+    let rows: u64 = if imported { 3 } else { 2 }
+    let y: f32 = 80.0
+    let w = l.right-l.left
+    panel(mut out,l.left,y,w,rows.to_f32()*74.0)
+    for i in 0..rows {
+        let id = if i == 2 { s[IMPORTED].to_i32() } else { i.to_i32() }
+        let hint = if id == 0 { "NVIDIA · 25 lingue" } else if id == 1 { "OpenAI · Italiano" } else { "Modello importato" }
+        if i != 0 { separator(mut out,l,y) }
+        let selected = id == s[MODEL].to_i32()
+        if selected { checkmark(mut out,l.right-28.0,y+37.0,l.accent,1.0) }
+        let event = if i == 2 { SELECT_IMPORT } else { 28+id }
+        let flag: f32 = if selected { 1.0 } else { 0.0 }
+        row(mut out,l,y,2,model_name(id),hint,event,flag)
+        y += 74.0
+    }
+    y += 16.0
+    if s[IMPORTING] == 1.0 {
+        label(mut out,l.left,y,w,54.0,16.0,600,l.accent,1,"Verifica del modello…")
+    } else {
+        let action = if imported { "Sostituisci modello ZIP" } else { "Importa modello ZIP" }
+        action_button(mut out,l,y,PICK_MODEL,action,l.accent)
+    }
+    y += 66.0
+    paragraph(mut out,l,y,8.0,IMPORT_HELP)
+    y += 20.0
+    if imported && s[IMPORTING] == 0.0 {
+        label(mut out,l.left,y,w,52.0,16.0,600,RED,1,"Rimuovi modello importato")
+        hit(mut out,l.left,y,w,52.0,REMOVE_MODEL,-1.0,"Rimuovi modello importato")
+        y += 52.0
+    }
+    out[1] = y+24.0
+}
+
+fn guide(mut out: [f32], l: Layout) {
+    let compact = l.right-l.left < 330.0
+    let first: f32 = if compact { 207.0 } else { 171.0 }
+    let second: f32 = if compact { 138.0 } else { 115.0 }
+    paragraph(mut out,l,84.0,first,
+        "Bloodlet usa Accessibilità per rilevare il campo attivo e mostrare la goccia sopra le altre app. Esclude i campi password. L’inserimento diretto legge e aggiorna il testo al cursore, senza salvare né inviare il contenuto del campo.")
+    paragraph(mut out,l,90.0+first,second,
+        "Consenti il microfono, attiva «Bloodlet · Dettatura automatica» in Accessibilità e torna qui. Il microfono parte solo quando tocchi la goccia.")
+    paragraph(mut out,l,96.0+first+second,second,
+        "Trascina la goccia per spostarla. Premi ✓ per inserire il testo o × per annullare. Se il campo non è compatibile, il testo viene copiato.")
+    let y = 116.0+first+2.0*second
+    action_button(mut out,l,y,37,"Attiva in Accessibilità",l.accent)
+    out[1] = y+84.0
+}
+
+fn clear_history(mut out: [f32], l: Layout, s: [f32]) {
+    let warning = if s[ARCHIVE_ERROR] == 1.0 {
+        "La cronologia è danneggiata. Elimina i dati illeggibili solo se vuoi ricominciare a salvare da zero."
+    } else {
+        "Tutte le dettature salvate sul telefono verranno eliminate definitivamente."
+    }
+    paragraph(mut out,l,92.0,92.0,warning)
+    action_button(mut out,l,200.0,38,"Elimina tutto",RED)
+    label(mut out,l.left,268.0,l.right-l.left,54.0,16.0,600,INK,1,"Annulla")
+    hit(mut out,l.left,268.0,l.right-l.left,54.0,1,-1.0,"Annulla")
+}
+
+fn journal(mut out: [f32], l: Layout, s: [f32]) {
+    let w = l.right-l.left
+    if s[ARCHIVE_ERROR] == 1.0 {
+        paragraph(mut out,l,88.0,116.0,
+            "La cronologia non è leggibile. I dati sono rimasti intatti. Puoi ancora dettare e copiare il testo.")
+        action_button(mut out,l,222.0,17,"Ripristina cronologia…",RED)
+        out[1] = 292.0
+        return
+    }
+    if s[NOTES] == 0.0 {
+        panel(mut out,l.left,92.0,w,148.0)
+        for i in 0..25 {
+            let d = i.to_f32()-12.0
+            let x = l.width*0.5+d*5.25
+            let h = 1.0+std.f32.pow(1.0-std.f32.abs(d)/12.0,2.0)*
+                (7.0+9.0*std.f32.abs(std.f32.cos(d*1.35)))
+            line(mut out,x,145.0-h,x,145.0+h,3.0,l.accent,0.87-std.f32.abs(d)*0.06)
+        }
+        let empty = if s[HISTORY] == 1.0 { "Ancora nessuna dettatura" }
+            else { "Cronologia disattivata" }
+        label(mut out,l.left,172.0,w,40.0,15.0,500,GRAY,1,empty)
+        return
+    }
+    let height = s[NOTES]*86.0
+    panel(mut out,l.left,92.0,w,height)
+    for i in 0..s[NOTES].to_u64() {
+        let y = 92.0+i.to_f32()*86.0
+        let n = i.to_i32()
+        if i != 0 { line(mut out,l.left+17.0,y,l.right-17.0,y,0.8,EDGE,1.0) }
+        reference(mut out,l.left+17.0,y+9.0,w-78.0,43.0,16.0,INK,100+n)
+        reference(mut out,l.left+17.0,y+51.0,w-78.0,23.0,13.0,GRAY,150+n)
+        icon(mut out,8,l.right-30.0,y+43.0,l.accent)
+        hit(mut out,l.left,y,w-56.0,86.0,100+n,-1.0,"Apri dettatura")
+        hit(mut out,l.right-54.0,y+19.0,48.0,48.0,150+n,-1.0,"Copia")
+    }
+    out[1] = height+116.0
+}
+
+fn result(mut out: [f32], l: Layout, s: [f32]) {
+    let w = l.right-l.left
+    reference(mut out,l.left,80.0,w,30.0,14.0,GRAY,1)
+    action_button(mut out,l,128.0,39,"Copia testo",l.accent)
+    let y: f32 = 206.0
+    if s[SAVED] == 1.0 {
+        label(mut out,l.left,189.0,w,48.0,15.0,600,RED,1,"Elimina dettatura")
+        hit(mut out,l.left,189.0,w,48.0,40,-1.0,"Elimina dettatura")
+        y += 48.0
+    }
+    // A height of zero asks Android for the intrinsic height of selectable text.
+    reference(mut out,l.left+4.0,y,w-8.0,0.0,18.0,INK,2)
+    out[1] = y+36.0
+}
+
+fn credits(mut out: [f32], l: Layout) {
+    label(mut out,l.left,90.0,l.right-l.left,36.0,18.0,700,l.accent,0,APP_VERSION)
+    paragraph(mut out,l,138.0,186.0,
+        "NVIDIA Parakeet TDT 0.6B v3 · CC BY 4.0\nhuggingface.co/nvidia/parakeet-tdt-0.6b-v3\ncreativecommons.org/licenses/by/4.0/\nModelli convertiti e quantizzati in ONNX INT8 da sherpa-onnx.")
+    reference(mut out,l.left,330.0,l.right-l.left,0.0,13.0,GRAY,3)
+}
+
+fn mode_name(id: i32) -> str {
+    if id == 1 { return "Solo scelte" }
+    if id == 2 { return "Escludi" }
+    "Tutte"
+}
+
+fn app_filter(mut out: [f32], l: Layout, s: [f32]) {
+    let w = l.right-l.left
+    box(mut out,l.left,92.0,w,56.0,28.0,PANEL,1.0)
+    let segment = (w-8.0)/3.0
+    for i in 0..3 {
+        let x = l.left+4.0+i.to_f32()*segment
+        let active = s[MODE] == i.to_f32()
+        let title = mode_name(i.to_i32())
+        if active { box(mut out,x,96.0,segment,48.0,24.0,l.accent,1.0) }
+        let rgb = if active { 0 } else { INK }
+        label(mut out,x+5.0,96.0,segment-10.0,48.0,14.0,600,rgb,1,title)
+        let checked: f32 = if active { 1.0 } else { 0.0 }
+        hit(mut out,x,96.0,segment,48.0,34+i.to_i32(),checked,title)
+    }
+    if s[MODE] == 0.0 {
+        paragraph(mut out,l,165.0,108.0,
+            "La goccia appare in tutte le app con campi compatibili, tranne nei campi password.")
+        return
+    }
+    let n = s[SELECTED].to_i32()
+    let explain = if s[MODE] == 1.0 { "Mostra la goccia solo nelle app selezionate (${n})." }
+        else { "Nascondi la goccia nelle app selezionate (${n})." }
+    paragraph(mut out,l,158.0,66.0,explain)
+    border(mut out,l.left,235.0,w,54.0,18.0,EDGE,1.5)
+    emit(mut out,14,l.left+14.0,235.0,w-28.0,54.0,16.0,INK,1.0,0.0)
+    if s[APPS] == 0.0 {
+        let status = if s[LOADING] == 1.0 { "Caricamento…" } else { "Nessuna app trovata" }
+        label(mut out,l.left,312.0,w,42.0,15.0,500,GRAY,1,status)
+    }
+    for i in 0..s[APPS].to_u64() {
+        let y = 304.0+i.to_f32()*60.0
+        let chosen = s[64+i]
+        emit(mut out,15,l.left+5.0,y+11.0,38.0,38.0,i.to_f32(),0,1.0,0.0)
+        reference(mut out,l.left+56.0,y+5.0,w-108.0,50.0,16.0,INK,200+i.to_i32())
+        let x = l.right-25.0
+        if chosen == 1.0 {
+            dot(mut out,x,y+30.0,13.0,l.accent,1.0)
+            checkmark(mut out,x,y+30.0,0,1.0)
+        } else {
+            ring(mut out,x,y+30.0,12.0,1.5,GRAY)
+        }
+        hit(mut out,l.left,y,w,60.0,200+i.to_i32(),chosen,"")
+    }
+    out[1] = 334.0+s[APPS]*60.0
+}
+
+fn page(mut out: [f32], l: Layout, s: [f32]) {
+    page_header(mut out,l,s[PAGE])
+    match s[PAGE].to_i32() {
+        1 => settings(mut out,l,s),
+        2 => models(mut out,l,s),
+        3 => guide(mut out,l),
+        4 => journal(mut out,l,s),
+        5 => result(mut out,l,s),
+        6 => app_filter(mut out,l,s),
+        7 => clear_history(mut out,l,s),
+        _ => credits(mut out,l)
+    }
+}

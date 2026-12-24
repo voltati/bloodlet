@@ -1,0 +1,105 @@
+namespace goccia_audio
+
+// Host callbacks after an Android effect. Keep these separate from user
+// actions: they update state without dispatching another side effect.
+const ARCHIVE_LOADED: i32 = -36
+const ARCHIVE_SAVED: i32 = -37
+const ARCHIVE_FAILED: i32 = -38
+const VIEW_REFRESH: i32 = -39
+const TRIM_MEMORY: i32 = -40
+const FIELD_CHANGED: i32 = -41
+const SERVICE_LOST: i32 = -42
+const ACTIVITY_STARTED: i32 = -43
+const ACTIVITY_STOPPED: i32 = -44
+const PERMISSION_RESULT: i32 = -45
+
+fn stored_note(s: [f32]) -> bool {
+    if s[ARCHIVE_ERROR] == 1.0 { return false }
+    if s[NOTE_INDEX] < 0.0 || s[NOTE_INDEX] >= s[NOTES] { return false }
+    s[PAGE] == RESULT
+}
+
+fn archive_status(op: i32, mut s: [f32], count: f32) -> i32 {
+    if op == ARCHIVE_FAILED || count < 0.0 || count > 50.0 {
+        s[ARCHIVE_ERROR] = 1.0
+        s[NOTE_INDEX] = -1.0
+        s[SAVED] = 0.0
+        return 25
+    }
+    s[ARCHIVE_ERROR] = 0.0
+    s[NOTES] = count
+    if op == ARCHIVE_SAVED && s[PAGE] == RESULT && count > 0.0 {
+        s[NOTE_INDEX] = 0.0
+    } else {
+        s[NOTE_INDEX] = -1.0
+    }
+    0
+}
+
+fn screen_status(mut s: [f32]) -> i32 {
+    if s[PAGE] != RESULT { s[NOTE_INDEX] = -1.0 }
+    s[SAVED] = if stored_note(s) { 1.0 } else { 0.0 }
+    if s[PAGE] != FILTER {
+        s[APPS] = 0.0
+        s[HAS_SEARCH] = 0.0
+    }
+    if s[PAGE] == RESULT { return 1 }
+    0
+}
+
+fn field_status(mut s: [f32], focused: bool) -> i32 {
+    s[EDITING] = if focused { 1.0 } else { 0.0 }
+    if !focused {
+        s[30] = -1.0
+        if s[FLOATING] == 1.0 { return 52 }
+    }
+    0
+}
+
+fn visibility_status(mut s: [f32], visible: bool, rotating: bool) -> i32 {
+    s[VISIBLE] = if visible { 1.0 } else { 0.0 }
+    if rotating { return 0 }
+    if visible {
+        // A floating session belongs to its original editor. Reopening
+        // Goccia must not turn it into an in-app dictation.
+        if s[FLOATING] == 1.0 { return 52 }
+        return 0
+    }
+    if s[PHASE] == LISTENING && s[FLOATING] == 0.0 { return 61 }
+    0
+}
+
+fn permission_result(mut s: [f32], p: [f32]) -> i32 {
+    if s[PENDING] == 0.0 { return 0 }
+    if p[0] == 1.0 && s[VISIBLE] == 1.0 { return 53 }
+    if p[0] == 0.0 && p[1] == 1.0 { return 53 }
+    s[PENDING] = 0.0
+    if p[0] == 0.0 && s[VISIBLE] == 1.0 { return 59 }
+    0
+}
+
+fn lifecycle(op: i32, mut s: [f32], p: [f32]) -> i32 {
+    if s.len() < 64 || p.is_empty() { return -1 }
+    if op >= ARCHIVE_FAILED && op <= ARCHIVE_LOADED {
+        return archive_status(op,mut s,p[0])
+    }
+    match op {
+        VIEW_REFRESH => screen_status(mut s),
+        TRIM_MEMORY => {
+            if s[PHASE] == IDLE && p[0] >= 10.0 { return 1 }
+            0
+        },
+        FIELD_CHANGED => field_status(mut s,p[0] == 1.0),
+        SERVICE_LOST => {
+            s[CONNECTED] = 0.0
+            field_status(mut s,false)
+        },
+        ACTIVITY_STARTED => visibility_status(mut s,true,false),
+        ACTIVITY_STOPPED => visibility_status(mut s,false,p[0] == 1.0),
+        PERMISSION_RESULT => {
+            if p.len() < 2 { return -1 }
+            permission_result(mut s,p)
+        },
+        _ => -1
+    }
+}

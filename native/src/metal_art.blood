@@ -1,0 +1,139 @@
+namespace goccia_audio
+
+// One square atlas tile per sculpture: 20 mercury, 21 magnet, 22 helix.
+// Match the bridge's tile pitch. The PNGs reserve extra space at the centre
+// to sample the inner wall even before the aperture opens.
+const METAL_BODY: u64 = 3600
+const METAL_GRID: u64 = 40/ATLAS_SIDE
+
+@derive(Copy)
+struct MetalSection {
+    angle: f32
+    twist: f32
+    lip: f32
+    rim: f32
+    swell: f32
+    energy: f32
+}
+
+fn metal_section(f: Frame, samples: [f32], a: f32, t: f32, turn: f32) -> MetalSection {
+    let phase = if f.effect == 7 { 2.0*a+0.74 }
+        else if f.effect == 8 { 2.0*a+0.32 } else { a+1.57 }
+    // Each syllable propagates around both sides, meeting at the far pole.
+    let age = 0.33*(1.0-std.f32.cos(phase))
+    let echo = echo_at(samples,age)
+    let attack = std.num.max(0.0,echo-echo_at(samples,age+0.075))
+    let live = f.open*(1.0-f.decode)*(1.0-f.cancel)
+    let energy = live*unit(0.43*f.voice+0.64*echo+0.31*attack)
+    let scan = 0.5+0.5*std.f32.cos(2.0*a-45.0*t)
+    let aperture = 0.028+f.open*(if f.effect == 7 { 0.28 } else { 0.33 })
+        +f.held*live*(if f.mini { 0.14 } else { 0.085 })-0.07*f.decode
+    let motion = 0.38+0.62*f.open
+    let angle = a+turn
+    let twist: f32 = 0.0
+    let lip = aperture
+    let rim: f32 = 0.0
+    let swell: f32 = 0.0
+    if f.effect == 7 {
+        // Opposed poles pull out alternate groups of ferrofluid tips.
+        let pole = std.f32.cos(phase-22.0*t)
+        let tips = std.f32.sin(8.0*a+30.0*t)
+        angle += 0.065*std.f32.sin(phase+10.0*t)
+        twist = 0.13*pole-0.22*f.open
+        lip -= 0.042*pole*f.open+0.055*energy
+        rim = 0.96-0.105*f.open+motion*(0.084*pole+0.051*tips)+0.17*energy
+        swell = -0.11*pole+0.14*energy
+    } else if f.effect == 8 {
+        // Shear the inner and outer runs of the braid in opposite directions.
+        let braid = std.f32.sin(phase+16.0*t)
+        let crossing = std.f32.cos(4.0*a-13.0*t)
+        angle += 0.093*braid
+        twist = 0.31*braid-0.33*f.open+0.14*std.f32.sin(10.0*t)
+        lip += 0.071*braid*f.open-0.061*energy
+        rim = 0.963-0.075*f.open+motion*(0.076*braid+0.034*crossing)+0.125*energy
+        swell = 0.16*crossing+0.15*braid
+    } else {
+        // A long travelling fold followed by shorter capillary waves.
+        let fold = std.f32.sin(2.0*a-12.0*t)
+        let ripple = std.f32.sin(5.0*a+26.0*t)
+        angle += 0.125*fold+0.052*std.f32.sin(3.0*a+9.0*t)
+        twist = 0.28*std.f32.sin(a-9.0*t)+0.32*f.open
+        lip += 0.067*fold*f.open-0.077*energy
+        rim = 0.97-0.088*f.open+motion*(0.069*fold+0.043*ripple)+0.14*energy
+        swell = 0.21*std.f32.cos(3.0*a-14.0*t)+0.12*ripple*f.open
+    }
+    lip = std.num.max(0.012,lip)
+    rim = unit(rim+0.066*f.decode*scan*scan*scan-0.09*f.cancel)
+    MetalSection { angle, twist, lip, rim, swell, energy }
+}
+
+fn metal_radius(s: MetalSection, v: f32) -> f32 {
+    mix(s.lip,s.rim,v+s.swell*v*(1.0-v))
+}
+
+// Three strip lights move independently of the cast. Sample their length
+// on the same warped shoulders as the chrome, including the voice delay.
+fn metal_glints(mut out: [f32], f: Frame, samples: [f32], r: f32, t: f32, turn: f32, rgb: i32) {
+    let half: u64 = if f.mini { 2 } else { 4 }
+    for i in 0..3 {
+        let centre = 2.0943951*i.to_f32()+11.0*t+0.37*std.f32.sin(7.0*t)
+        let pulse = sq(0.5+0.5*std.f32.cos(23.0*t+4.0*centre))
+        for j in 0..2*half+1 {
+            let u = j.to_f32()/half.to_f32()-1.0
+            let a = centre+0.105*u
+            let s = metal_section(f,samples,a,t,turn)
+            let v = 0.59+0.13*sq(std.f32.cos(1.5*a+0.31*std.f32.sin(a)))
+            if f.effect == 7 {
+                v = 0.68+0.03*std.f32.cos(2.0*a+0.74)
+            } else if f.effect == 8 {
+                v = 0.55+0.238*std.f32.abs(std.f32.cos(2.0*a+0.22+0.18*std.f32.sin(2.0*a+0.64)))
+            }
+            let radius = metal_radius(s,v)
+            let angle = s.angle+s.twist*(radius-0.55)
+            let alpha = unit(0.26+0.53*pulse+0.43*s.energy+0.22*f.decode)*(1.0-f.cancel)
+            let x = r*radius*std.f32.cos(angle)
+            let y = r*radius*std.f32.sin(angle)
+            let w = r*std.num.min(1.0-radius,0.04+0.028*alpha)
+            glow(mut out,x,y,w,w,rgb,alpha*(0.51-0.44*u*u))
+            if j == half {
+                let hot = w*0.49
+                glow(mut out,x,y,hot,hot,WHITE,alpha)
+            }
+        }
+    }
+}
+
+fn metal_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
+    if r <= 0.0 { return }
+    // One turn per minute. Integral harmonics keep the host clock wrap seamless.
+    let t = f.time/6.0
+    let turn = 2.0*t+0.17*std.f32.sin(8.0*t)+0.62*f.open
+    let style: i32 = 0
+    if f.effect == 7 {
+        turn = 0.28*std.f32.sin(7.0*t)+0.09*std.f32.sin(17.0*t)-0.4*f.open
+        style = 1
+    } else if f.effect == 8 {
+        turn = -3.0*t-0.73*f.open
+        style = 2
+    }
+    for row in 0..=METAL_GRID {
+        let y = 2.0*row.to_f32()/METAL_GRID.to_f32()-1.0
+        for col in 0..=METAL_GRID {
+            let x = 2.0*col.to_f32()/METAL_GRID.to_f32()-1.0
+            let d = std.f32.sqrt(x*x+y*y)
+            let a = if d == 0.0 { 0.0 } else { std.f32.atan2(y,x) }
+            let s = metal_section(f,samples,a,t,turn)
+            // Invert the projection of the 768 px source: radii 82..354.
+            let v = unit((384.0*d-82.0)/272.0)
+            let slide = std.f32.cos(2.0*a+3.7*v-13.0*t)
+            let shift = v*(1.0-v)*(0.079+0.047*s.energy)*slide
+            let radius = metal_radius(s,v+shift)*unit(384.0*d/82.0)
+            let angle = s.angle+s.twist*(radius-0.55)
+            let k = METAL_BODY+2*(row*(METAL_GRID+1)+col)
+            point_at(mut out,k,r*radius*std.f32.cos(angle),r*radius*std.f32.sin(angle))
+        }
+    }
+    let rgb = blend(f.color,0xff2649,f.cancel)
+    art_mesh(mut out,20+style,METAL_GRID,METAL_BODY,1.0,rgb)
+    metal_glints(mut out,f,samples,r,t,turn,rgb)
+}

@@ -1,0 +1,186 @@
+namespace goccia_jni
+
+// Android JNI 1.6. Both supported ABIs have 64-bit object and pointer
+// slots. The JNIEnv belongs to the calling thread and is never retained.
+const SAME: u64 = 24
+const LENGTH: u64 = 171
+const GET_BYTES: u64 = 184
+const GET_SHORTS: u64 = 186
+const GET_INTS: u64 = 187
+const GET_FLOATS: u64 = 189
+const RELEASE_DELTA: u64 = 8
+const GET_CRITICAL: u64 = 222
+const RELEASE_CRITICAL: u64 = 223
+const ABORT: i32 = 2
+const COMMIT_AND_FREE: i32 = 0
+
+shareable extern service Arrays {
+    @indirect fn same(fp: u64, env: u64, a: u64, b: u64) -> u8
+    @indirect fn length(fp: u64, env: u64, array: u64) -> i32
+    @indirect fn acquire(fp: u64, env: u64, array: u64, copy_flag: u64) -> u64
+    @indirect fn release(fp: u64, env: u64, array: u64, address: u64, mode: i32)
+}
+
+// The inner library takes slices in the form (address, size_t). Pointers
+// from GetArrayElements cannot escape this scope. Passing the pair through
+// the exported C ABI keeps the core's overlap and trap checks enabled.
+shareable extern service Engine {
+    fn enter() -> i32 = "goccia_thread_enter"
+    fn trap() -> i32 = "goccia_last_trap_code"
+    fn texture(dst: u64, size: u64, width: u64, material: i32) -> i32 = "goccia_texture"
+    fn call(op: i32, state: u64, n: u64, buffer: u64, m: u64) -> i32 = "goccia_call"
+    fn pcm(src: u64, size: u64, offset: i32, n: i32, step: i32, dst: u64, cap: u64) -> f32 = "goccia_pcm"
+    fn block(cursor: u64, count: u64, input: u64, n: u64, pcm: u64, cap: u64) -> i32 = "goccia_block"
+    fn data(op: i32, arg: i32, time: i64, model: i32, a: u64, n: u64,
+            b: u64, m: u64, out: u64, cap: u64) -> i32 = "goccia_data"
+}
+
+fn slot(env: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(env).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(index)
+}
+
+fn size(env: u64, array: u64) -> u64 needs { std.Unsafe, Arrays } {
+    Arrays.length(slot(env,LENGTH),env,array).to_u64()
+}
+
+fn aliases(env: u64, a: u64, b: u64) -> bool needs { std.Unsafe, Arrays } {
+    Arrays.same(slot(env,SAME),env,a,b) != 0
+}
+
+fn pin(env: u64, array: u64, kind: u64) -> u64 needs { std.Unsafe, Arrays } {
+    Arrays.acquire(slot(env,kind),env,array,0)
+}
+
+fn unpin(env: u64, array: u64, kind: u64, ptr: u64, write: bool) needs { std.Unsafe, Arrays } {
+    let op = if kind == GET_CRITICAL { RELEASE_CRITICAL } else { kind+RELEASE_DELTA }
+    let mode = if write { COMMIT_AND_FREE } else { ABORT }
+    Arrays.release(slot(env,op),env,array,ptr,mode)
+}
+
+@export("Java_it_goccia_voce_Core_texture")
+pub fn texture(env: u64, receiver: u64, pixels: u64, width: i32, material: i32) -> u8 {
+    provide { std.Unsafe } {
+        provide { Arrays, Engine } {
+            if env == 0 || pixels == 0 || width <= 0 || Engine.enter() != 0 { return 0 }
+            let count = size(env,pixels)
+            let ptr = pin(env,pixels,GET_INTS)
+            if ptr == 0 { return 0 }
+            let ok = Engine.texture(ptr,count,width.to_u64(),material) == 1 && Engine.trap() == 0
+            unpin(env,pixels,GET_INTS,ptr,ok)
+            if ok { 1 } else { 0 }
+        }
+    }
+}
+
+@export("Java_it_goccia_voce_Core_call")
+pub fn call(env: u64, receiver: u64, op: i32, state: u64, buffer: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Arrays, Engine } {
+            if env == 0 || state == 0 || buffer == 0 || Engine.enter() != 0 { return -1 }
+            if aliases(env,state,buffer) { return -1 }
+            let n = size(env,state)
+            let m = size(env,buffer)
+            let a = pin(env,state,GET_FLOATS)
+            if a == 0 { return -1 }
+            let b = pin(env,buffer,GET_FLOATS)
+            if b == 0 {
+                unpin(env,state,GET_FLOATS,a,false)
+                return -1
+            }
+            let result = Engine.call(op,a,n,b,m)
+            let ok = Engine.trap() == 0
+            unpin(env,buffer,GET_FLOATS,b,ok)
+            unpin(env,state,GET_FLOATS,a,ok)
+            if ok { result } else { -1 }
+        }
+    }
+}
+
+@export("Java_it_goccia_voce_BloodAudio_pcm")
+pub fn pcm(env: u64, receiver: u64, input: u64, offset: i32, n: i32,
+           step: i32, output: u64) -> f32 {
+    provide { std.Unsafe } {
+        provide { Arrays, Engine } {
+            if env == 0 || input == 0 || Engine.enter() != 0 { return -1.0 }
+            let length = size(env,input)
+            let capacity: u64 = 0
+            let dst: u64 = 0
+            if output != 0 {
+                capacity = size(env,output)
+                dst = pin(env,output,GET_FLOATS)
+                if dst == 0 { return -1.0 }
+            }
+            let src = pin(env,input,GET_CRITICAL)
+            let result: f32 = -1.0
+            if src != 0 {
+                // No other JNI operation or blocking call in this region.
+                result = Engine.pcm(src,length,offset,n,step,dst,capacity)
+                unpin(env,input,GET_CRITICAL,src,false)
+                if Engine.trap() != 0 { result = -1.0 }
+            }
+            if dst != 0 { unpin(env,output,GET_FLOATS,dst,result >= 0.0) }
+            result
+        }
+    }
+}
+
+@export("Java_it_goccia_voce_Core_block")
+pub fn block(env: u64, receiver: u64, cursor: u64, input: u64, n: i32, pcm: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Arrays, Engine } {
+            if env == 0 || cursor == 0 || input == 0 || pcm == 0 || n < 0 { return -1 }
+            if size(env,cursor) != 16 || n.to_u64() > size(env,input) { return -1 }
+            if aliases(env,input,pcm) || Engine.enter() != 0 { return -1 }
+            let capacity = size(env,pcm)
+            let state = pin(env,cursor,GET_FLOATS)
+            if state == 0 { return -1 }
+            let src = pin(env,input,GET_SHORTS)
+            if src == 0 {
+                unpin(env,cursor,GET_FLOATS,state,false)
+                return -1
+            }
+            let dst = pin(env,pcm,GET_CRITICAL)
+            let status: i32 = -1
+            if dst != 0 {
+                status = Engine.block(state,16,src,n.to_u64(),dst,capacity)
+                unpin(env,pcm,GET_CRITICAL,dst,status >= 0)
+                if Engine.trap() != 0 { status = -1 }
+            }
+            unpin(env,input,GET_SHORTS,src,false)
+            // -2 asks the JVM to allocate the size recorded in the cursor.
+            unpin(env,cursor,GET_FLOATS,state,status != -1)
+            status
+        }
+    }
+}
+
+@export("Java_it_goccia_voce_Core_data")
+pub fn data(env: u64, receiver: u64, op: i32, arg: i32, time: i64, model: i32,
+            input: u64, other: u64, output: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Arrays, Engine } {
+            if env == 0 || input == 0 || other == 0 || output == 0 { return -1 }
+            if aliases(env,input,output) || aliases(env,other,output) { return -1 }
+            if Engine.enter() != 0 { return -1 }
+            let n = size(env,input)
+            let m = size(env,other)
+            let capacity = size(env,output)
+            let a = pin(env,input,GET_BYTES)
+            if a == 0 { return -1 }
+            let b = pin(env,other,GET_BYTES)
+            let result: i32 = -1
+            if b != 0 {
+                let dst = pin(env,output,GET_BYTES)
+                if dst != 0 {
+                    result = Engine.data(op,arg,time,model,a,n,b,m,dst,capacity)
+                    if Engine.trap() != 0 { result = -1 }
+                    unpin(env,output,GET_BYTES,dst,result >= 0)
+                }
+                unpin(env,other,GET_BYTES,b,false)
+            }
+            unpin(env,input,GET_BYTES,a,false)
+            result
+        }
+    }
+}

@@ -1,0 +1,145 @@
+namespace goccia_audio
+
+// Keep file sizes and ZIP CRCs as integers throughout: neither a 650 MB
+// encoder length nor its CRC fits in a state float without rounding.
+struct AssetInfo {
+    name: str
+    size: u64
+    crc: u64
+}
+
+struct ModelBundle {
+    folder: str
+    revision: str
+    files: Vec<AssetInfo>
+    size: u64
+}
+
+const STORAGE_MARGIN: u64 = 512*1024*1024
+const MAX_ASSET: u64 = 2147483647
+
+fn asset_number(text: str, limit: u64) -> u64 fails { std.Malformed } {
+    if text.is_empty() || text.len() > 10 { fail std.Malformed { at:0 } }
+    let result: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { fail std.Malformed { at:i } }
+        result = result*10+(c-'0').to_u64()
+        if result > limit { fail std.Malformed { at:i } }
+    }
+    result
+}
+
+fn model_bundle(model: i32, raw: str) -> ModelBundle fails { std.Malformed } {
+    let layout = speech_layout(model)?
+    let count = (layout.kind-layout.first).to_u64()
+    let fields = raw.split("\0")
+    if fields.len() != count*3 { fail std.Malformed { at:0 } }
+    let files = Vec.with_capacity<AssetInfo>(count)
+    let size: u64 = 0
+    let revision = ""
+    for i in 0..count {
+        let path = fields[3*i]
+        let expected = speech_asset(layout,i)
+        if path != expected && path != "assets/${expected}" { fail std.Malformed { at:i } }
+        let n = asset_number(fields[3*i+1],MAX_ASSET)?
+        let crc = asset_number(fields[3*i+2],4294967295)?
+        if n == 0 { fail std.Malformed { at:i } }
+        let name = speech_basename(layout,expected)
+        files.push(AssetInfo { name,size:n,crc })
+        size += n
+        if i > 0 { revision.push("-") }
+        revision.push(std.text.fmt_hex_u64(crc,1))
+    }
+    ModelBundle { folder:layout.folder,revision,files,size }
+}
+
+fn cached_bundle(bundle: ModelBundle, sizes: str) -> bool fails { std.Malformed } {
+    let fields = sizes.split("\0")
+    if fields.len() != bundle.files.len() { return false }
+    for i in 0..fields.len() {
+        let n = asset_number(fields[i],MAX_ASSET)?
+        if n != bundle.files[i].size { return false }
+    }
+    true
+}
+
+fn verify_bundle(bundle: ModelBundle, details: str) -> bool fails { std.Malformed } {
+    let fields = details.split("\0")
+    if fields.len() != bundle.files.len()*2 { return false }
+    for i in 0..bundle.files.len() {
+        let size = asset_number(fields[2*i],MAX_ASSET)?
+        let crc = asset_number(fields[2*i+1],4294967295)?
+        if size != bundle.files[i].size { return false }
+        if crc != bundle.files[i].crc { return false }
+    }
+    true
+}
+
+// Only the paths from the compiled manifest can reach File(). The host
+// probes the old files before removing a stale revision. Recheck usable
+// space after cleanup and ask for an atomic publish only after validation.
+fn cache_step(op: i32, model: i32, raw: str, details: str, free: i64,
+              mut bytes: std.bytes.Bytes) -> bool fails { std.Malformed } {
+    let bundle = model_bundle(model,raw)?
+    if op == 7 {
+        append_column(mut bytes,"onnx/${bundle.folder}")
+        append_column(mut bytes,bundle.revision)
+        append_column(mut bytes,"partial")
+        for file in bundle.files { append_column(mut bytes,file.name) }
+        return true
+    }
+    if op == 8 {
+        if cached_bundle(bundle,details)? {
+            bytes.push_str("ready")
+        } else {
+            bytes.push_str("rebuild")
+        }
+        return true
+    }
+    if op == 9 {
+        if free < 0 || free.to_u64() < STORAGE_MARGIN+bundle.size {
+            bytes.push_str("assets")
+        } else {
+            bytes.push_str("extract")
+        }
+        return true
+    }
+    if op == 10 && verify_bundle(bundle,details)? {
+        bytes.push_str("publish")
+        return true
+    }
+    false
+}
+
+fn cache_request(op: i32, model: i32, raw: str, details: str, free: i64,
+                 mut bytes: std.bytes.Bytes) -> bool {
+    try { cache_step(op,model,raw,details,free,mut bytes)? } catch {
+        std.Malformed { .. } => false
+    }
+}
+
+test "cache accepts 1.3 keys, rejects an incomplete copy and a wrong CRC" {
+    let raw = "tiny/tiny-tokens.txt\010\015\0tiny/tiny-encoder.int8.onnx\012937772\04294967295\0tiny/tiny-decoder.int8.onnx\089855401\016"
+    let bundle = model_bundle(1,raw)?
+    assert bundle.revision == "f-ffffffff-10"
+    assert cached_bundle(bundle,"10\012937772\089855401")?
+    assert !cached_bundle(bundle,"10\012937771\089855401")?
+    assert !verify_bundle(bundle,"10\015\012937772\04294967294\089855401\016")?
+}
+
+test "APK names resolve only to the compiled cache files and respect the disk reserve" {
+    let raw = "assets/tiny/tiny-tokens.txt\010\015\0assets/tiny/tiny-encoder.int8.onnx\020\016\0assets/tiny/tiny-decoder.int8.onnx\030\017"
+    let plan = std.bytes.Bytes.new()
+    assert cache_request(7,1,raw,"",0,mut plan)
+    assert std.text.from_utf8_lossy(plan) == "onnx/tiny\0f-10-11\0partial\0tiny-tokens.txt\0tiny-encoder.int8.onnx\0tiny-decoder.int8.onnx\0"
+    let wrong = raw.replace("assets/tiny/","assets/../tiny/")
+    let result = std.bytes.Bytes.new()
+    assert !cache_request(7,1,wrong,"",0,mut result)
+    let needed = STORAGE_MARGIN.to_i64()+60
+    assert cache_request(9,1,raw,"",needed-1,mut result)
+    assert std.text.from_utf8_lossy(result) == "assets"
+    let enough = std.bytes.Bytes.new()
+    assert cache_request(9,1,raw,"",needed,mut enough)
+    assert std.text.from_utf8_lossy(enough) == "extract"
+}

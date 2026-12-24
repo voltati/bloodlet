@@ -1,0 +1,275 @@
+namespace goccia_audio
+
+const RATE: u64 = 16000
+const DURATION: u64 = 120
+const CHUNK: u64 = 25*RATE
+const CAPACITY: u64 = 26*RATE
+const MINIMUM: u64 = RATE/4
+const STEP: u64 = RATE/20
+const FIRST: u64 = 18*RATE-STEP
+const LAST: u64 = 24*RATE+STEP
+
+// The JNI bridge passes the actual array sizes. Negative steps request
+// conversion or the capture window; positive steps scan a custom window.
+@export("goccia_pcm")
+pub fn process_pcm(src: [i16], offset: i32, count: i32, step: i32, mut dst: [f32]) -> f32 {
+    if offset < 0 || count < 0 { return -1.0 }
+    let start = offset.to_u64()
+    let end = start+count.to_u64()
+    if end > src.len() { return -1.0 }
+    if step == -1 { return convert_samples(src[start..end],mut dst).to_f32() }
+    if !dst.is_empty() { return -1.0 }
+    if step == -2 { return capture_pause(src[start..end]).to_f32() }
+    if step < 0 { return -1.0 }
+    if step == 0 { return meter(src[start..end]) }
+    quietest(src[start..end],step.to_u64()).to_f32()
+}
+
+// Capture uses a private cursor. The host owns the arrays so the JVM can
+// hand a finished segment to a different worker without pinning it during
+// inference. All counters are exact integers below 2^24.
+const USED: u64 = 0
+const TOTAL: u64 = 1
+const RMS: u64 = 2
+const SECOND: u64 = 3
+const NOTIFY: u64 = 4
+const NEXT_READ: u64 = 5
+const STORAGE: u64 = 6
+const EXTRA: u64 = 7
+const START: u64 = 8
+const RETAIN: u64 = 9
+
+fn next_read(total: u64) -> u64 {
+    let limit = RATE*DURATION
+    if total >= limit { return 0 }
+    std.num.min(limit-total,480)
+}
+
+fn capacity(used: u64, size: u64, count: u64) -> u64 {
+    let want = used+count
+    if want > CAPACITY { return 0 }
+    if want <= size { return size }
+    std.num.min(CAPACITY,std.num.max(want,2*size))
+}
+
+fn audio_parameters(mut c: [f32]) {
+    c[USED] = 0.0
+    c[TOTAL] = 0.0
+    c[SECOND] = 0.0
+    c[STORAGE] = (2*RATE).to_f32()
+    c[NEXT_READ] = next_read(0).to_f32()
+    c[10] = CAPACITY.to_f32()
+    c[11] = RATE.to_f32()
+    c[12] = FIRST.to_f32()
+    c[13] = (LAST-FIRST).to_f32()
+    c[14] = STEP.to_f32()
+    c[15] = (RATE*DURATION).to_f32()
+}
+
+fn capture_pause(pcm: [i16]) -> i32 {
+    if pcm.len() < LAST { return -1 }
+    let offset = quietest(pcm[FIRST..LAST],STEP)
+    if offset < STEP.to_i32() { return -1 }
+    FIRST.to_i32()+offset
+}
+
+fn ingest(mut c: [f32], block: [i16], mut pcm: [i16]) -> i32 {
+    let n = block.len()
+    let before = c[USED].to_u64()
+    let total = c[TOTAL].to_u64()
+    if n > RATE || total+n > RATE*DURATION { return -1 }
+    let size = capacity(before,pcm.len(),n)
+    if size == 0 { return -1 }
+    c[STORAGE] = size.to_f32()
+    if size > pcm.len() { return -2 }
+    for i in 0..n { pcm[before+i] = block[i] }
+    let used = before+n
+    let cut = if used > CHUNK { capture_pause(pcm) } else { 0 }
+    if cut < 0 { return -1 }
+    let after = total+n
+    let seconds = after/RATE
+    c[NOTIFY] = if seconds != total/RATE { 1.0 } else { 0.0 }
+    c[SECOND] = seconds.to_f32()
+    c[TOTAL] = after.to_f32()
+    c[RMS] = meter(block)
+    c[NEXT_READ] = next_read(after).to_f32()
+    c[START] = cut.to_f32()
+    c[EXTRA] = used.to_f32()
+    c[RETAIN] = (used-cut.to_u64()).to_f32()
+    c[USED] = c[RETAIN]
+    cut
+}
+
+@export("goccia_block")
+pub fn block(mut c: [f32], input: [i16], mut pcm: [i16]) -> i32 {
+    if c.len() < 16 { return -1 }
+    ingest(mut c,input,mut pcm)
+}
+
+fn finish_recording(mut c: [f32]) -> i32 {
+    let n = c[USED].to_u64()
+    c[USED] = 0.0
+    c[NEXT_READ] = 0.0
+    if n < MINIMUM || n > CHUNK { return 0 }
+    n.to_i32()
+}
+
+// The inference worker owns a single recognizer. An explicit preload
+// has no samples. A normal request checks bounds before allocating floats.
+const RESIDENT: u64 = 10
+const REQUESTED_SAMPLES: u64 = 11
+const AVAILABLE_SAMPLES: u64 = 12
+const ITALIAN_LOCALE: u64 = 13
+const RESIDENT_LANGUAGE: u64 = 14
+const PREPARE_ONLY: f32 = -1.0
+const REUSE_MODEL: i32 = 0
+const OPEN_MODEL: i32 = 1
+const TOO_SHORT: i32 = 2
+
+fn model_parameters(mut p: [f32]) -> i32 {
+    if p[0] != 0.0 && p[0] != 1.0 && p[0] != 2.0 && p[0] != 3.0 { return -1 }
+    let length = p[REQUESTED_SAMPLES]
+    if length != PREPARE_ONLY {
+        if length < 0.0 || length > p[AVAILABLE_SAMPLES] || length > CHUNK.to_f32() { return -1 }
+        if length < MINIMUM.to_f32() { return TOO_SHORT }
+    } else if p[AVAILABLE_SAMPLES] != 0.0 { return -1 }
+    let ordinal = p[0].to_i32()
+    let family = speech_family(ordinal)
+    let layout = try { speech_layout(family)? } catch {
+        std.Malformed { .. } => { return -1 }
+    }
+    let threads = std.f32.clamp(p[1],1.0,4.0)
+    p[2] = threads
+    p[3] = RATE.to_f32()
+    p[4] = MINIMUM.to_f32()
+    p[5] = CHUNK.to_f32()
+    p[6] = 160.0
+    // A zero first resource means a file-only import.
+    p[7] = if family == ordinal { layout.first.to_f32() } else { 0.0 }
+    p[8] = layout.kind.to_f32()
+    p[9] = layout.language.to_f32()
+    // The original 13-slot ABI defaults to Italian. Only a successful
+    // load updates RESIDENT_LANGUAGE; a silent segment can skip loading.
+    if p.len() > ITALIAN_LOCALE && layout.language != 0 && p[ITALIAN_LOCALE] != 1.0 {
+        p[9] = 50.0
+    }
+    if p[RESIDENT] != p[0] { return OPEN_MODEL }
+    if p.len() > RESIDENT_LANGUAGE && p[RESIDENT_LANGUAGE] != p[9] { return OPEN_MODEL }
+    REUSE_MODEL
+}
+
+// Do not speculatively load weights under pressure. A voiced segment
+// can still request the normal synchronous load on the same worker.
+fn preload_model(memory: [f32]) -> i32 {
+    if release_delay(memory) == 0 { return 0 }
+    1
+}
+
+fn release_delay(memory: [f32]) -> i32 {
+    let low = memory[0] == 1.0
+    let constrained = memory[1] == 1.0
+    let free = memory[2]
+    let threshold = memory[3]
+    let physical = memory[4]
+    if low || free <= 2.0*threshold { return 0 }
+    if constrained || physical <= 4096.0 { return 15000 }
+    90000
+}
+
+test "preload uses the chosen model once and defers under memory pressure" {
+    let p: [f32; 13] = [0.0; 13]
+    p[RESIDENT] = -1.0
+    p[REQUESTED_SAMPLES] = PREPARE_ONLY
+    assert model_parameters(mut p) == OPEN_MODEL
+    p[RESIDENT] = 0.0
+    assert model_parameters(mut p) == REUSE_MODEL
+    p[0] = 1.0
+    assert model_parameters(mut p) == OPEN_MODEL
+    assert p[9] == 49.0
+    p[RESIDENT] = 1.0
+    p[AVAILABLE_SAMPLES] = 16000.0
+    p[REQUESTED_SAMPLES] = 16000.0
+    assert model_parameters(mut p) == REUSE_MODEL
+    p[REQUESTED_SAMPLES] = 3999.0
+    assert model_parameters(mut p) == TOO_SHORT
+    p[REQUESTED_SAMPLES] = 16001.0
+    assert model_parameters(mut p) == -1
+    let ram: Vec<f32> = [0.0,0.0,1700.0,180.0,3584.0]
+    assert preload_model(ram) == 1
+    ram[0] = 1.0
+    assert preload_model(ram) == 0
+    ram[0] = 0.0
+    ram[2] = 350.0
+    assert preload_model(ram) == 0
+}
+
+test "Whisper reloads on locale or source change and Parakeet ignores locale" {
+    let p: [f32; 15] = [0.0; 15]
+    p[REQUESTED_SAMPLES] = PREPARE_ONLY
+    p[0] = 1.0
+    assert model_parameters(mut p) == OPEN_MODEL
+    assert p[7] == 45.0 && p[8] == 48.0 && p[9] == 50.0
+    p[RESIDENT] = 1.0
+    p[RESIDENT_LANGUAGE] = p[9]
+    assert model_parameters(mut p) == REUSE_MODEL
+    p[0] = 2.0
+    assert model_parameters(mut p) == OPEN_MODEL
+    assert p[7] == 0.0 && p[8] == 48.0 && p[9] == 50.0
+    p[RESIDENT] = 2.0
+    p[ITALIAN_LOCALE] = 1.0
+    assert model_parameters(mut p) == OPEN_MODEL
+    assert p[9] == 49.0
+    p[RESIDENT_LANGUAGE] = p[9]
+    assert model_parameters(mut p) == REUSE_MODEL
+    p[0] = 3.0
+    assert model_parameters(mut p) == OPEN_MODEL
+    assert p[7] == 0.0 && p[8] == 44.0 && p[9] == 0.0
+    p[RESIDENT] = 3.0
+    p[RESIDENT_LANGUAGE] = p[9]
+    p[ITALIAN_LOCALE] = 0.0
+    assert model_parameters(mut p) == REUSE_MODEL
+    p[RESIDENT] = -1.0
+    assert model_parameters(mut p) == OPEN_MODEL
+    p[0] = 4.0
+    assert model_parameters(mut p) == -1
+}
+
+// State shared only by the recorder and the inference queue. Do not
+// consult current user preferences while finishing an older session.
+fn capture_plan(s: [f32], mut p: [f32]) -> i32 {
+    let direct = s[FLOATING] == 1.0 && s[DIRECT] == 1.0 && s[CONNECTED] == 1.0
+    p[0] = s[MODEL]
+    p[1] = if direct { 1.0 } else { 0.0 }
+    p[2] = RATE.to_f32()
+    p[3] = next_read(0).to_f32()
+    p[4] = std.num.max(8192.0,2.0*p[4])
+    p[5] = s[FLOATING]
+    queue_start(mut p)
+    0
+}
+
+test "capture respects duration and does not lose samples while growing" {
+    assert capacity(32000,32000,1) == 64000
+    assert capacity(256000,256000,480) == 416000
+    assert capacity(CHUNK,CAPACITY,RATE) == CAPACITY
+    assert capacity(CHUNK,CAPACITY,RATE+1) == 0
+    assert next_read(120*RATE-200) == 200
+    assert next_read(120*RATE) == 0
+}
+
+test "pause probe and streaming capture cut at the same quiet window" {
+    let pcm = Vec.with_capacity<i16>(CHUNK+1)
+    for i in 0..=CHUNK { pcm.push(1) }
+    let center = 20*RATE
+    for i in (center-STEP)..(center+STEP) { pcm[i] = 0 }
+    let empty: Vec<f32> = []
+    assert process_pcm(pcm,0,LAST.to_i32()-1,-2,mut empty) == -1.0
+    assert process_pcm(pcm,0,CHUNK.to_i32(),-2,mut empty) == center.to_f32()
+    let c: [f32; 16] = [0.0; 16]
+    audio_parameters(mut c)
+    c[USED] = CHUNK.to_f32()
+    c[TOTAL] = CHUNK.to_f32()
+    let sample: Vec<i16> = [1]
+    assert ingest(mut c,sample,mut pcm) == center.to_i32()
+    assert finish_recording(mut c) == (CHUNK+1-center).to_i32()
+}

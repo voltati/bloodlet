@@ -1,0 +1,4 @@
+<resources>
+    <string name="automatic">Bloodlet · Dettatura automatica</string>
+    <string name="insertion">Bloodlet usa Accessibilità per rilevare il campo di testo attivo e mostrare la goccia sopra le altre app. Esclude i campi contrassegnati come password. Con l’inserimento diretto legge e aggiorna il testo al cursore, senza salvare né inviare il contenuto del campo.</string>
+</resources>

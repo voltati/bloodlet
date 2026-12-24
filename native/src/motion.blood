@@ -1,0 +1,157 @@
+namespace goccia_audio
+
+// Swipe and key navigation share one spring. Continue from the current
+// displacement if a second gesture interrupts a page change.
+const LAST_STYLE: u64 = 45
+const SWIPE: u64 = 46
+const SPEED: u64 = 47
+const TOUCH_TIME: u64 = 48
+const EVENT_TIME: u64 = 49
+const LAST_TOUCH_X: u64 = 50
+const VELOCITY: u64 = 51
+const POINTER_ACTIVE: u64 = 52
+const STYLE_READY: u64 = 53
+const PREVIEW_SIZE: u64 = 54
+const PREVIEW_DY: u64 = 55
+
+fn start_pointer(mut s: [f32]) {
+    s[TOUCH_TIME] = s[EVENT_TIME]
+    s[LAST_TOUCH_X] = s[RAW_X]
+    s[VELOCITY] = 0.0
+    s[POINTER_ACTIVE] = 1.0
+    s[SPEED] = 0.0
+}
+
+fn elapsed_ms(first: f32, last: f32) -> f32 {
+    let ms = last-first
+    if ms < 0.0 { return ms+60000.0 }
+    ms
+}
+
+fn follow_pointer(mut s: [f32], dx: f32) {
+    if s[POINTER_ACTIVE] != 1.0 || s[MINI] == 1.0 { return }
+    let dt = elapsed_ms(s[TOUCH_TIME],s[EVENT_TIME])
+    let distance = s[RAW_X]-s[LAST_TOUCH_X]
+    if dt > 0.0 {
+        let current = std.f32.clamp(distance/dt,-3.0,3.0)
+        let weight = 1.0-std.f32.exp(-dt/35.0)
+        s[VELOCITY] = mix(s[VELOCITY],current,weight)
+    }
+    s[LAST_TOUCH_X] = s[RAW_X]
+    s[TOUCH_TIME] = s[EVENT_TIME]
+    let limit = s[W]*0.72
+    let shift = std.f32.abs(dx)
+    let sign: f32 = if dx < 0.0 { -1.0 } else { 1.0 }
+    s[SWIPE] = sign*limit*(1.0-std.f32.exp(-shift/limit))
+}
+
+fn end_pointer(mut s: [f32], interrupted: bool) {
+    s[POINTER_ACTIVE] = 0.0
+    if interrupted {
+        s[VELOCITY] = 0.0
+        s[SPEED] = 0.0
+        return
+    }
+    let dt = elapsed_ms(s[TOUCH_TIME],s[EVENT_TIME])
+    let velocity = s[VELOCITY]*std.f32.exp(-dt/60.0)
+    s[VELOCITY] = velocity
+    s[SPEED] = velocity*0.42
+}
+
+fn swipe_action(s: [f32], dx: f32, dy: f32) -> i32 {
+    if s[MINI] == 1.0 || s[STAGE] != IDLE { return 0 }
+    if std.f32.abs(dx) <= std.f32.abs(dy)*1.25 { return 0 }
+    if std.f32.abs(dx) <= 16.0 { return 0 }
+    let predicted = dx+90.0*s[VELOCITY]
+    let threshold = std.f32.clamp(s[W]*0.13,40.0,60.0)
+    if std.f32.abs(predicted) < threshold { return 0 }
+    if predicted*dx <= 0.0 { return 0 }
+    if predicted < 0.0 { return 21 }
+    20
+}
+
+fn reset_offset(mut s: [f32]) {
+    s[SWIPE] = 0.0
+    s[SPEED] = 0.0
+    s[PREVIEW_SIZE] = 1.0
+    s[PREVIEW_DY] = 0.0
+}
+
+fn settle_style(mut s: [f32]) {
+    let slot = if s[SLOT_COUNT] > 0.0 { s[THEME_SLOT] } else { s[ART] }
+    let count = if s[SLOT_COUNT] > 0.0 { s[SLOT_COUNT].to_i32() } else { 4 }
+    let current = slot.to_i32()
+    let previous = s[LAST_STYLE].to_i32()
+    s[LAST_STYLE] = slot
+    if s[STYLE_READY] == 0.0 {
+        s[STYLE_READY] = 1.0
+        reset_offset(mut s)
+        return
+    }
+    if s[MINI] == 1.0 || s[MOVING] == 0.0 || s[STAGE] != IDLE {
+        reset_offset(mut s)
+        return
+    }
+    if previous != current {
+        let direction: f32 = if (previous+1)%count == current { 1.0 } else { -1.0 }
+        let offset = s[W]*0.69
+        s[SWIPE] = direction*std.num.max(0.20*s[W],offset-std.f32.abs(s[SWIPE]))
+        s[SPEED] = -direction*0.80
+    }
+    if s[POINTER_ACTIVE] == 0.0 {
+        // Exact solution for a critically damped spring, independent of FPS.
+        let t = std.f32.clamp(s[DT],1.0,60.0)
+        let omega: f32 = 0.024
+        let x = s[SWIPE]
+        let v = s[SPEED]
+        let term = v+omega*x
+        let damping = std.f32.exp(-omega*t)
+        s[SWIPE] = (x+term*t)*damping
+        s[SPEED] = (v-omega*term*t)*damping
+        if std.f32.abs(s[SWIPE]) < 0.05 && std.f32.abs(s[SPEED]) < 0.001 {
+            reset_offset(mut s)
+            return
+        }
+    }
+    let distance = unit(std.f32.abs(s[SWIPE])/std.num.max(s[W],1.0))
+    s[PREVIEW_SIZE] = 1.0-0.18*smooth(distance*1.6)
+    s[PREVIEW_DY] = 9.0*std.f32.sin(distance*std.f32.PI)
+    if distance > 0.0 { s[REDRAW] = 0.0 }
+}
+
+// Irregularly sampled audio on the microphone thread should not make
+// bars advance a full frame late on 60/90/120 Hz displays.
+fn advance_meter(mut s: [f32]) {
+    let seconds = s[DT]
+    let age = s[SAMPLE_AGE]+std.f32.clamp(seconds,0.0,60.0)
+    let count = (age/48.0).to_u64()
+    s[SAMPLE_AGE] = age-count.to_f32()*48.0
+    if count == 0 { return }
+    let newest = std.f32.sqrt(s[LEVEL])
+    let previous = s[90]
+    for i in 64..(91-count) {
+        s[i] = s[i+count]
+    }
+    for i in 0..count {
+        let portion = (i+1).to_f32()/count.to_f32()
+        s[91-count+i] = mix(previous,newest,portion)
+    }
+}
+
+test "swipe follows a finger and settles without overshooting" {
+    let s: Vec<f32> = []
+    for i in 0..64 { s.push(0.0) }
+    s[W] = 390.0
+    s[DT] = 16.0
+    s[MOVING] = 1.0
+    settle_style(mut s)
+    start_pointer(mut s)
+    s[RAW_X] = -55.0
+    s[EVENT_TIME] = 40.0
+    follow_pointer(mut s,-55.0)
+    end_pointer(mut s,false)
+    assert swipe_action(s,-55.0,5.0) == 21
+    s[ART] = 1.0
+    for i in 0..60 { settle_style(mut s) }
+    assert s[SWIPE] == 0.0
+}

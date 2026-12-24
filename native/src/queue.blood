@@ -1,0 +1,132 @@
+namespace goccia_audio
+
+// The capture thread owns this state. JVM futures hold the corresponding
+// buffers; only completed segments are eligible for buffer recycling.
+const ADD_SEGMENT: i32 = -31
+const DRAIN_QUEUE: i32 = -32
+const TAKE_SEGMENT: i32 = -33
+const CHECK_TARGET: i32 = -34
+const QUEUE_SIZE: u64 = 16
+const MAX_SEGMENTS: u64 = (RATE*DURATION)/(FIRST+STEP)+1
+const DIRECT_INSERT: u64 = 1
+const FROM_OVERLAY: u64 = 5
+const ENQUEUED: u64 = 6
+const COLLECTED: u64 = 7
+const ACCOUNTED: u64 = 8
+const QUEUE_PHASE: u64 = 9
+const QUEUE_ABORT: u64 = 10
+const QUEUE_ERROR: u64 = 11
+const QUEUE_BLANK: u64 = 12
+const CURRENT_LENGTH: u64 = 13
+const CURRENT_FOCUS: u64 = 14
+const ORIGINAL_FIELD: u64 = 15
+const CAPTURING: f32 = 0.0
+const DRAINING: f32 = 1.0
+const RESOLVED: f32 = 2.0
+const ABORTED: f32 = 3.0
+
+fn queue_start(mut q: [f32]) {
+    for i in ENQUEUED..QUEUE_SIZE { q[i] = 0.0 }
+    q[QUEUE_BLANK] = 1.0
+}
+
+fn queue_cancel(mut q: [f32]) -> i32 {
+    q[QUEUE_ABORT] = 1.0
+    q[QUEUE_PHASE] = ABORTED
+    0
+}
+
+fn queue_add(mut q: [f32], cursor: [f32]) -> i32 {
+    if q[QUEUE_PHASE] != CAPTURING { return -1 }
+    if cursor.len() < 16 { return -1 }
+    let samples = q[CURRENT_LENGTH]
+    let total = cursor[TOTAL]
+    let pending = cursor[USED]
+    if samples < MINIMUM.to_f32() || samples > CHUNK.to_f32() { return -1 }
+    if pending < 0.0 || total > (RATE*DURATION).to_f32() { return -1 }
+    if q[ACCOUNTED]+samples+pending != total { return -1 }
+    let slot = q[ENQUEUED].to_u64()
+    if slot >= MAX_SEGMENTS { return -1 }
+    q[ENQUEUED] += 1.0
+    q[ACCOUNTED] += samples
+    slot.to_i32()
+}
+
+fn drain_queue(mut q: [f32], cursor: [f32]) -> i32 {
+    if q[QUEUE_ABORT] == 1.0 { return queue_cancel(mut q) }
+    if q[QUEUE_PHASE] != CAPTURING || cursor.len() < 16 { return -1 }
+    if cursor[NEXT_READ] != 0.0 || cursor[USED] != 0.0 { return -1 }
+    // A tail shorter than 250 ms is deliberately not sent to inference.
+    let skipped = cursor[TOTAL]-q[ACCOUNTED]
+    if skipped < 0.0 || skipped >= MINIMUM.to_f32() { return -1 }
+    q[QUEUE_PHASE] = DRAINING
+    q[ENQUEUED].to_i32()
+}
+
+fn take_segment(mut q: [f32]) -> i32 {
+    if q[QUEUE_ABORT] == 1.0 { return queue_cancel(mut q) }
+    if q[QUEUE_PHASE] != DRAINING { return -1 }
+    if q[COLLECTED] == q[ENQUEUED] {
+        q[QUEUE_PHASE] = RESOLVED
+        return 0
+    }
+    // One-based handles leave zero for the end of the stream.
+    q[COLLECTED] += 1.0
+    q[COLLECTED].to_i32()
+}
+
+fn check_target(mut q: [f32]) -> i32 {
+    if q[QUEUE_ABORT] == 1.0 { return queue_cancel(mut q) }
+    if q[QUEUE_PHASE] != RESOLVED || q[QUEUE_BLANK] == 1.0 { return 0 }
+    if q[FROM_OVERLAY] == 0.0 { return 0 }
+    // Losing the field also invalidates a clipboard-only dictation. Never
+    // deliver or save a result triggered in an app that has lost focus.
+    if q[CURRENT_FOCUS] != 1.0 { return queue_cancel(mut q) }
+    if q[DIRECT_INSERT] == 0.0 || q[ORIGINAL_FIELD] == 0.0 { return 0 }
+    1
+}
+
+fn queue_event(op: i32, mut q: [f32], cursor: [f32]) -> i32 {
+    if q.len() < QUEUE_SIZE { return -1 }
+    match op {
+        ADD_SEGMENT => queue_add(mut q,cursor),
+        DRAIN_QUEUE => drain_queue(mut q,cursor),
+        TAKE_SEGMENT => take_segment(mut q),
+        CHECK_TARGET => check_target(mut q),
+        _ => -1
+    }
+}
+
+fn session_result(q: [f32]) -> i32 {
+    if q[QUEUE_ABORT] == 1.0 { return 57 }
+    if q[QUEUE_ERROR] == 1.0 {
+        if q[QUEUE_PHASE] == CAPTURING { return 63 }
+        return 55
+    }
+    if q[QUEUE_PHASE] != RESOLVED { return 55 }
+    if q[QUEUE_BLANK] == 1.0 { return 56 }
+    54
+}
+
+test "queue rejects a missing segment and cancels on focus loss" {
+    let q: [f32; 16] = [0.0; 16]
+    let c: [f32; 16] = [0.0; 16]
+    queue_start(mut q)
+    q[FROM_OVERLAY] = 1.0
+    c[TOTAL] = 340000.0
+    q[CURRENT_LENGTH] = 320000.0
+    assert queue_add(mut q,c) == -1
+    c[USED] = 20000.0
+    assert queue_add(mut q,c) == 0
+    c[USED] = 0.0
+    assert drain_queue(mut q,c) == -1
+    q[CURRENT_LENGTH] = 20000.0
+    assert queue_add(mut q,c) == 1
+    assert drain_queue(mut q,c) == 2
+    assert take_segment(mut q) == 1
+    assert take_segment(mut q) == 2
+    assert take_segment(mut q) == 0
+    q[QUEUE_BLANK] = 0.0
+    assert check_target(mut q) == 0
+    assert session_result(q) == 57
+}

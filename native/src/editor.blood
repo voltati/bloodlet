@@ -1,0 +1,208 @@
+namespace goccia_audio
+
+// Keep editor text in the host. Classification needs only the neighbouring
+// UTF-16 units, selection and length. No editor contents are persisted.
+// The same checks are performed for the original and the final snapshot.
+fn allows(mode: i32, selected: bool) -> bool {
+    match mode {
+        0 => true,
+        1 => selected,
+        2 => !selected,
+        _ => false
+    }
+}
+
+fn eligible(field: [f32]) -> i32 {
+    let foreign = field[0] == 1.0
+    let editable = field[1] == 1.0
+    let enabled = field[2] == 1.0
+    let password = field[3] == 1.0
+    let visible = field[4] == 1.0
+    let focused = field[5] == 1.0
+    if !foreign || password || !editable || !enabled || !visible || !focused { return 0 }
+    if !allows(field[6].to_i32(),field[7] == 1.0) { return 0 }
+    1
+}
+
+fn connection_allowed(field: [f32]) -> i32 {
+    let started = field[0] == 1.0
+    let same_package = field[1] == 1.0
+    let password = field[2] == 1.0
+    let input = field[3].to_i32()
+    if !started || !same_package || password { return 0 }
+    // InputType class + variation: text password, visible password, web
+    // password, numeric password. The OS may omit the node password flag.
+    if input == 0x81 || input == 0x91 || input == 0xe1 || input == 0x12 { return 0 }
+    1
+}
+
+fn inspect_selection(mut field: [f32]) -> i32 {
+    let length = field[0]
+    let a = std.num.min(field[1],field[2])
+    let b = std.num.max(field[1],field[2])
+    let hint = field[3] == 1.0
+    let can_read = field[4] == 1.0
+    let surrounding = field[5]
+    if length > 16777215.0 { return 0 }
+    if can_read && (length == 0.0 || a <= 0.0 || b > length || hint) {
+        if surrounding == -2.0 { return 2 }
+        if surrounding == 1.0 { return 3 }
+        if surrounding == 0.0 && length == 0.0 { return 0 }
+    }
+    if length == 0.0 { return 3 }
+    if a < 0.0 || b > length { return 0 }
+    field[1] = a
+    field[2] = b
+    1
+}
+
+fn starts_word(c: i32, letter: bool) -> bool {
+    if letter { return true }
+    match c {
+        40 => true,
+        91 => true,
+        123 => true,
+        171 => true,
+        0x201c => true,
+        _ => false
+    }
+}
+
+fn ends_word(c: i32, letter: bool) -> bool {
+    if letter { return true }
+    match c {
+        33 => true,
+        41 => true,
+        44 => true,
+        46 => true,
+        58 => true,
+        59 => true,
+        63 => true,
+        93 => true,
+        125 => true,
+        187 => true,
+        0x201d => true,
+        0x2026 => true,
+        _ => false
+    }
+}
+
+// Android indexes selections in UTF-16. Each boundary sends the nearest
+// unit first and one adjacent unit in case it is a surrogate pair.
+fn boundary_scalar(near: i32, far: i32, before: bool) -> i32 {
+    if near < 0 || near > 0xffff { return -1 }
+    if near < 0xd800 || near > 0xdfff { return near }
+    let high = if before { far } else { near }
+    let low = if before { near } else { far }
+    if high < 0xd800 || high > 0xdbff { return -1 }
+    if low < 0xdc00 || low > 0xdfff { return -1 }
+    0x10000+(high-0xd800)*1024+low-0xdc00
+}
+
+fn word_character(code: i32) -> bool {
+    if code <= 0 || code > 0x10ffff { return false }
+    if code >= 0xd800 && code <= 0xdfff { return false }
+    std.text.is_alphanumeric(std.text.Char(code.to_u32()))
+}
+
+fn extending(code: i32) -> bool {
+    if code >= 0x0300 && code <= 0x036f { return true }
+    if code >= 0x1ab0 && code <= 0x1aff { return true }
+    if code >= 0x1dc0 && code <= 0x1dff { return true }
+    if code >= 0x20d0 && code <= 0x20ff { return true }
+    if code >= 0xfe00 && code <= 0xfe0f { return true }
+    if code >= 0x1f3fb && code <= 0x1f3ff { return true }
+    code >= 0xe0100 && code <= 0xe01ef
+}
+
+fn safe_boundary(left: i32, right: i32) -> bool {
+    if left < 0 || right < 0 { return false }
+    if left == 0x200d || right == 0x200d { return false }
+    if left == 13 && right == 10 { return false }
+    if extending(right) { return false }
+    true
+}
+
+fn fits_field(length: i32, a: i32, b: i32, phrase: i32, maximum: i32) -> bool {
+    if length < 0 || length > 16777215 { return false }
+    if a < 0 || a > b || b > length { return false }
+    if phrase <= 0 || phrase > 16777215 { return false }
+    if maximum > 0 && length-(b-a)+phrase > maximum { return false }
+    true
+}
+
+fn insertion(mut p: [f32]) -> i32 {
+    let same = p[0] == 1.0
+    let length = p[1].to_i32()
+    let a = p[2].to_i32()
+    let b = p[3].to_i32()
+    let phrase = p[4].to_i32()
+    let maximum = p[5].to_i32()
+    let ime = p[6] == 1.0
+    if !same || !fits_field(length,a,b,phrase,maximum) { return 0 }
+    let preceding = boundary_scalar(p[7].to_i32(),p[8].to_i32(),true)
+    let head = boundary_scalar(p[9].to_i32(),p[10].to_i32(),false)
+    let tail = boundary_scalar(p[11].to_i32(),p[12].to_i32(),true)
+    let following = boundary_scalar(p[13].to_i32(),p[14].to_i32(),false)
+    if !safe_boundary(preceding,following) { return 0 }
+    if !safe_boundary(preceding,head) || !safe_boundary(tail,following) { return 0 }
+    let left = ends_word(preceding,word_character(preceding) || extending(preceding))
+    let first = starts_word(head,word_character(head))
+    let last = ends_word(tail,word_character(tail) || extending(tail))
+    let right = starts_word(following,word_character(following))
+    let prefix: i32 = if left && first { 1 } else { 0 }
+    let suffix: i32 = if right && last { 1 } else { 0 }
+    let caret = a+prefix+phrase
+    let final_size = caret+suffix+length-b
+    if final_size > 16777215 || (maximum > 0 && final_size > maximum) { return 0 }
+    p[0] = prefix.to_f32()
+    p[1] = suffix.to_f32()
+    p[2] = if caret == final_size { -1.0 } else { caret.to_f32() }
+    if length == 0 && ime { return 2 }
+    1
+}
+
+test "selection cannot split emoji or a combining accent" {
+    assert boundary_scalar(0xd83d,0xdca7,false) == 0x1f4a7
+    assert boundary_scalar(0xdca7,0xd83d,true) == 0x1f4a7
+    assert !safe_boundary(boundary_scalar(0xd83d,0,true),0xdca7)
+    assert !safe_boundary(97,0x0301)
+    assert !safe_boundary(0x200d,0x1f4bb)
+    assert word_character(0xe8) && word_character(0x10400)
+    assert !word_character(0x1f4a7)
+}
+
+fn anchor(p: [f32]) -> i32 {
+    let keys = p[0]
+    let top = p[1]
+    let bottom = p[2]
+    let density = p[3]
+    if keys <= 0.0 { return -1 }
+    let nearby = top < keys && top > keys-175.0*density && bottom >= keys-46.0*density
+    if nearby && bottom > top { return top.to_i32() }
+    keys.to_i32()
+}
+
+fn editor(op: i32, mut p: [f32]) -> i32 {
+    match op {
+        -22 => eligible(p),
+        -23 => connection_allowed(p),
+        -24 => inspect_selection(mut p),
+        -25 => insertion(mut p),
+        _ => anchor(p)
+    }
+}
+
+test "no insertion in a password or disallowed field" {
+    let field: Vec<f32> = [1.0,1.0,1.0,0.0,1.0,1.0,0.0,0.0]
+    assert eligible(field) == 1
+    field[3] = 1.0
+    assert eligible(field) == 0
+    field[3] = 0.0
+    field[6] = 1.0
+    assert eligible(field) == 0
+    field[7] = 1.0
+    assert eligible(field) == 1
+    field[6] = 2.0
+    assert eligible(field) == 0
+}

@@ -1,0 +1,432 @@
+namespace goccia_audio
+
+// Only UI strings belong here. The caller must bypass dictation, app labels,
+// theme names and source, licences, paths, preference values and model IDs.
+fn english(text: str) -> str {
+    match text {
+        "Impostazioni" => "Settings",
+        "Modello di trascrizione" => "Transcription model",
+        "Goccia automatica" => "Automatic drop",
+        "Cronologia" => "History",
+        "Visibilità per app" => "App visibility",
+        "Eliminare la cronologia?" => "Clear history?",
+        "Informazioni" => "About",
+        "Indietro" => "Back",
+        "Tieni premuto per parlare" => "Hold to speak",
+        "Tocca per dettare" => "Tap to dictate",
+        "Scorri in basso per continuare" => "Swipe down to continue",
+        "Rilascia per trascrivere · ↑ Annulla" => "Release to transcribe · ↑ Cancel",
+        "Trascrizione in corso…" => "Transcribing…",
+        "Rilascia per annullare" => "Release to cancel",
+        "In ascolto" => "Listening",
+        "Scegli colore" => "Choose a color",
+        "Tema precedente" => "Previous theme",
+        "Tema successivo" => "Next theme",
+        "Gestisci temi" => "Manage themes",
+        "Goccia automatica nelle altre app" => "Show the drop automatically in other apps",
+        "Rilascia per trascrivere" => "Release to transcribe",
+        "Tocca per avviare e fermare" => "Tap to start and stop",
+        "Modello" => "Model",
+        "Scrive al cursore" => "Inserts text at the cursor",
+        "Copia negli appunti" => "Copies to the clipboard",
+        "Inserimento diretto" => "Direct insertion",
+        "Posizione automatica" => "Automatic position",
+        "Posizione manuale" => "Manual position",
+        "Sopra la tastiera" => "Above the keyboard",
+        "Dimensione nelle altre app" => "Size in other apps",
+        "Salva cronologia" => "Save history",
+        "Ultime 50 dettature" => "Last 50 dictations",
+        "Svuota cronologia" => "Clear history",
+        "L’audio resta sul telefono e non viene salvato. Ogni dettatura dura al massimo 2 minuti." =>
+            "Audio stays on your phone and is never saved. You can dictate for up to 2 minutes at a time.",
+        "NVIDIA · 25 lingue · Predefinito" => "NVIDIA · 25 languages · Default",
+        "OpenAI · Italiano · Leggero" => "OpenAI · Italian · Lightweight",
+        "Entrambi funzionano offline. Parakeet riconosce automaticamente la lingua. Whisper Tiny è impostato sull’italiano." =>
+            "Both models work offline. Parakeet detects the language automatically. Whisper Tiny is set to Italian.",
+        "Bloodlet usa Accessibilità per rilevare il campo attivo e mostrare la goccia sopra le altre app. Esclude i campi password. L’inserimento diretto legge e aggiorna il testo al cursore, senza salvare né inviare il contenuto del campo." =>
+            "Bloodlet uses Accessibility to detect the active text field and show the drop over other apps. It skips password fields. Direct insertion reads and updates text at the cursor without saving or sending the field’s contents.",
+        "Consenti il microfono, attiva «Bloodlet · Dettatura automatica» in Accessibilità e torna qui. Il microfono parte solo quando tocchi la goccia." =>
+            "Allow microphone access, turn on “Bloodlet · Automatic dictation” in Accessibility, then return here. The microphone turns on only when you tap the drop.",
+        "Trascina la goccia per spostarla. Premi ✓ per inserire il testo o × per annullare. Se il campo non è compatibile, il testo viene copiato." =>
+            "Drag the drop to move it. Tap ✓ to insert text or × to cancel. If the field is incompatible, Bloodlet copies the text to the clipboard.",
+        "Attiva in Accessibilità" => "Enable in Accessibility",
+        "La cronologia è danneggiata. Elimina i dati illeggibili solo se vuoi ricominciare a salvare da zero." =>
+            "Your history is damaged. Delete the unreadable data only if you want to start a new history.",
+        "Tutte le dettature salvate sul telefono verranno eliminate definitivamente." =>
+            "All dictations saved on this phone will be permanently deleted.",
+        "Elimina tutto" => "Delete all",
+        "Annulla" => "Cancel",
+        "La cronologia non è leggibile. I dati sono rimasti intatti. Puoi ancora dettare e copiare il testo." =>
+            "Bloodlet can’t read your history. Your data is unchanged. You can still dictate and copy text.",
+        "Ripristina cronologia…" => "Reset history…",
+        "Ancora nessuna dettatura" => "No dictations yet",
+        "Cronologia disattivata" => "History is off",
+        "Apri dettatura" => "Open dictation",
+        "Copia" => "Copy",
+        "Copia testo" => "Copy text",
+        "Elimina dettatura" => "Delete dictation",
+        "NVIDIA Parakeet TDT 0.6B v3 · CC BY 4.0\nhuggingface.co/nvidia/parakeet-tdt-0.6b-v3\ncreativecommons.org/licenses/by/4.0/\nModelli convertiti e quantizzati in ONNX INT8 da sherpa-onnx." =>
+            "NVIDIA Parakeet TDT 0.6B v3 · CC BY 4.0\nhuggingface.co/nvidia/parakeet-tdt-0.6b-v3\ncreativecommons.org/licenses/by/4.0/\nModels converted and quantized to ONNX INT8 by sherpa-onnx.",
+        "Solo scelte" => "Only selected",
+        "Escludi" => "Exclude",
+        "Tutte" => "All",
+        "La goccia appare in tutte le app con campi compatibili, tranne nei campi password." =>
+            "The drop appears in compatible text fields in all apps, except in password fields.",
+        "Caricamento…" => "Loading…",
+        "Nessuna app trovata" => "No apps found",
+        "Goccia flottante" => "Floating drop",
+        "Goccia automatica attiva" => "Automatic drop is on",
+        "Seleziona un campo di testo per dettare" => "Select a text field to dictate",
+        "Disattiva" => "Turn off",
+        "Avvia dettatura" => "Start dictation",
+        "Termina e trascrivi. Pressione prolungata per annullare." => "Stop and transcribe. Press and hold to cancel.",
+        "Trascrizione in corso" => "Transcribing",
+        "Cerca app" => "Search apps",
+        "Testo copiato" => "Text copied",
+        "Per dettare, consenti l’accesso al microfono." => "Allow microphone access to dictate.",
+        "Nessuna voce rilevata. Riprova." => "No speech detected. Try again.",
+        "Trascrizione non riuscita. Prova un altro modello." => "Transcription failed. Try another model.",
+        "Attiva il microfono in Autorizzazioni." => "Allow microphone access under Permissions.",
+        "Microfono non disponibile. Controlla i permessi." => "Microphone unavailable. Check your permissions.",
+        "Consenti l’accesso al microfono per usare la goccia." => "Allow microphone access to use the drop.",
+        "Avvia Bloodlet dal telefono per riattivare la dettatura." => "Open Bloodlet on your phone to turn dictation back on.",
+        "La cronologia non è leggibile." => "Bloodlet can’t read your history.",
+        _ => english_editor(text)
+    }
+}
+
+fn english_editor(text: str) -> str {
+    match text {
+        "Tema" => "Theme",
+        " · copia" => " · copy",
+        "Temi" => "Themes",
+        "‹   Temi" => "‹   Themes",
+        "I tuoi temi" => "Your themes",
+        "Modifica" => "Edit",
+        "Aggiungi un tema" => "Add a theme",
+        "Crea" => "Create",
+        "+  Crea" => "+  Create",
+        "Importa .goccia" => "Import .goccia",
+        "Dalla raccolta" => "From the collection",
+        "Limite di 24 temi. Rimuovi prima un tema." => "You can have up to 24 themes. Remove one first.",
+        "Modifica non valida. Controlla il nome e il limite di 64 KiB." =>
+            "Invalid edit. Check the name and the 64 KiB size limit.",
+        "Nuovo tema" => "New theme",
+        "Modifica tema" => "Edit theme",
+        "‹   Nuovo tema" => "‹   New theme",
+        "‹   Modifica tema" => "‹   Edit theme",
+        "Salva" => "Save",
+        "Nell’app" => "In this app",
+        "Nelle altre app" => "In other apps",
+        "Anteprima automatica · microfono spento" => "Auto preview · microphone off",
+        "Modifica codice" => "Edit code",
+        "Esporta .goccia" => "Export .goccia",
+        "Apertura e chiusura" => "Opening and closing",
+        "Copia nell’app" => "Copy to this app",
+        "Copia nelle altre app" => "Copy to other apps",
+        "   Copia nell’app" => "   Copy to this app",
+        "   Copia nelle altre app" => "   Copy to other apps",
+        "Configurazione copiata nella bozza" => "Settings copied to draft",
+        "Salva modifiche" => "Save changes",
+        "Duplica tema" => "Duplicate theme",
+        "Rimuovi tema" => "Remove theme",
+        "   Salva modifiche" => "   Save changes",
+        "   Duplica tema" => "   Duplicate theme",
+        "   Rimuovi tema" => "   Remove theme",
+        "Rimuovere " => "Remove ",
+        "Rimuovere" => "Remove",
+        "Rimuovi" => "Remove",
+        "Nome del tema" => "Theme name",
+        "Applica" => "Apply",
+        "Codice del tema" => "Theme code",
+        "Anteprima" => "Preview",
+        "Tema esportato" => "Theme exported",
+        "Tema non valido" => "Invalid theme",
+        "File non disponibile" => "File unavailable",
+        "Controlla il tema al byte" => "Check the theme at byte",
+        "Impossibile aggiornare il tema" => "Couldn’t update the theme",
+        "Pioggia Cerchi Orbita Mercurio Prisma Matrice Nessuno Magnete Elica Aurora Bolle Cometa Scintille" =>
+            "Rain Ripples Orbit Mercury Prism Matrix None Magnet Helix Aurora Bubbles Comet Sparks",
+        _ => english_formatted(text)
+    }
+}
+
+fn english_color(text: str) -> str {
+    match text {
+        "Colore" => "Color",
+        "Cobalto" => "Cobalt",
+        "Argento" => "Silver",
+        "Lilla" => "Lilac",
+        "Rosa" => "Pink",
+        "Oro" => "Gold",
+        "Menta" => "Mint",
+        _ => ""
+    }
+}
+
+fn english_control(text: str) -> str {
+    match text {
+        "Materiale" => "Material",
+        "Animazione" => "Animation",
+        "Curva" => "Curve",
+        "Sfondo" => "Background",
+        "Velocità generale" => "Overall speed",
+        "Dimensione a riposo" => "Idle size",
+        "Risposta alla voce" => "Voice sensitivity",
+        "Compressione" => "Press depth",
+        "Apertura" => "Opening",
+        "Chiusura" => "Closing",
+        "Comparsa" => "Appearance",
+        "Scomparsa" => "Disappearance",
+        "Inerzia della voce" => "Voice smoothing",
+        "Pressione" => "Press",
+        "Trascrizione" => "Transcription",
+        "Annullamento" => "Cancellation",
+        "Ingresso in ascolto" => "Start listening",
+        "Uscita dall’ascolto" => "Stop listening",
+        "Velocità in ascolto" => "Listening speed",
+        "Velocità a riposo" => "Idle speed",
+        _ => ""
+    }
+}
+
+fn english_choice(text: str) -> str {
+    match text {
+        "Liquid Metal" => "Liquid Metal",
+        "Pixel" => "Pixel",
+        "Liquid Glass" => "Liquid Glass",
+        "Sangue" => "Blood",
+        "Personalizzato" => "Custom",
+        "Pioggia" => "Rain",
+        "Cerchi" => "Ripples",
+        "Orbita" => "Orbit",
+        "Mercurio" => "Mercury",
+        "Prisma" => "Prism",
+        "Matrice" => "Matrix",
+        "Nessuno" => "None",
+        "Magnete" => "Magnet",
+        "Elica" => "Helix",
+        "Aurora" => "Aurora",
+        "Bolle" => "Bubbles",
+        "Cometa" => "Comet",
+        "Scintille" => "Sparks",
+        "Naturale" => "Natural",
+        "Lineare" => "Linear",
+        "Morbida" => "Smooth",
+        "Scattante" => "Snappy",
+        "Generale" => "Global",
+        "Predefinita" => "Default",
+        "Bézier" => "Bézier",
+        "Attivo" => "On",
+        "Disattivato" => "Off",
+        _ => ""
+    }
+}
+
+// A hidden slider has an empty name. Preserve its column so the Android
+// indices still refer to the same controls after translation.
+fn english_menu(text: str) -> str {
+    let fields = text.split("|")
+    let out = std.bytes.Bytes.new()
+    for i in 0..fields.len() {
+        if i > 0 { out.push_byte('|') }
+        if fields[i].is_empty() { continue }
+        let label = english_control(fields[i])
+        if label.is_empty() { label = english_choice(fields[i]) }
+        if label.is_empty() { return text.clone() }
+        out.push_str(label)
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn english_month(text: str) -> str {
+    match text {
+        "gen" => "Jan",
+        "feb" => "Feb",
+        "mar" => "Mar",
+        "apr" => "Apr",
+        "mag" => "May",
+        "giu" => "Jun",
+        "lug" => "Jul",
+        "ago" => "Aug",
+        "set" => "Sep",
+        "ott" => "Oct",
+        "nov" => "Nov",
+        "dic" => "Dec",
+        _ => ""
+    }
+}
+
+fn english_digits(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        if text.byte(i) < '0' || text.byte(i) > '9' { return false }
+    }
+    true
+}
+
+// Only translate the date produced by note_date. A stored model label can
+// contain spaces, punctuation or a word that is itself a translatable label.
+fn english_date(text: str) -> str {
+    let date = text.split("  ·  ")[0]
+    let fields = date.split(" ")
+    if fields.len() != 4 || fields[2] != "·" { return text.clone() }
+    let day = fields[0]
+    let month = english_month(fields[1])
+    let clock = fields[3]
+    if day.len() > 2 || !english_digits(day) || month.is_empty() { return text.clone() }
+    if clock.len() != 5 || clock.byte(2) != ':' { return text.clone() }
+    if !english_digits(clock[0..2]) || !english_digits(clock[3..5]) { return text.clone() }
+    let rest = text[date.len()..text.len()]
+    "${day} ${month} · ${clock}${rest}"
+}
+
+fn english_number(text: str, prefix: str, suffix: str, translated: str) -> str {
+    if text.len() <= prefix.len()+suffix.len() || !text.ends_with(suffix) { return text.clone() }
+    let value = text[prefix.len()..text.len()-suffix.len()]
+    if !english_digits(value) { return text.clone() }
+    "${translated}${value}${suffix}"
+}
+
+fn english_slider(text: str) -> str {
+    let parts = text.split("   ·   ")
+    if parts.len() != 2 { return text.clone() }
+    let value = parts[1]
+    if parts[0].starts_with("   ") {
+        let label = english_control(parts[0][3..parts[0].len()])
+        let selected = english_choice(value)
+        if !label.is_empty() && !selected.is_empty() { return "   ${label}   ·   ${selected}" }
+    } else {
+        let label = english_control(parts[0])
+        if label.is_empty() { return text.clone() }
+        let unit: u64 = if value.ends_with(" ms") { 3 } else if value.ends_with("%") { 1 } else { 0 }
+        if unit > 0 && english_digits(value[0..value.len()-unit]) { return "${label}   ·   ${value}" }
+    }
+    text.clone()
+}
+
+fn english_error(text: str) -> str {
+    if text == "Limite: 64 KiB" { return "Limit: 64 KiB" }
+    if text == "Verifica sintassi, nome, versione e superfici" {
+        return "Check the syntax, name, version and surfaces"
+    }
+    let offset = "Controlla il tema al byte "
+    if text.starts_with(offset) { return english_number(text,offset,"","Check the theme at byte ") }
+    text.clone()
+}
+
+fn english_formatted(text: str) -> str {
+    if text.is_empty() { return "" }
+    let month = english_month(text)
+    if !month.is_empty() { return month }
+    if text.byte(0) >= '0' && text.byte(0) <= '9' && text.contains(" · ") { return english_date(text) }
+    let only = "Mostra la goccia solo nelle app selezionate ("
+    let hide = "Nascondi la goccia nelle app selezionate ("
+    let size = "Dimensione nelle altre app: "
+    if text.starts_with(only) { return english_number(text,only,").","Show the drop only in selected apps (") }
+    if text.starts_with(hide) { return english_number(text,hide,").","Hide the drop in selected apps (") }
+    if text.starts_with(size) { return english_number(text,size,"%","Size in other apps: ") }
+    if text.starts_with("Solo ") { return english_number(text,"Solo ","","Selected: ") }
+    if text.starts_with("Escluse: ") { return english_number(text,"Escluse: ","","Excluded: ") }
+
+    // Keep the theme name opaque, including names such as "Rosa" or "Salva".
+    let remove = "Rimuovere "
+    if text.starts_with(remove) && text.ends_with("?") {
+        return "Remove ${text[remove.len()..text.len()]}"
+    }
+    let invalid = "Tema non valido: "
+    let file = "File non disponibile: "
+    if text.starts_with(invalid) {
+        let detail = english_error(text[invalid.len()..text.len()].clone())
+        return "Invalid theme: ${detail}"
+    }
+    if text.starts_with(file) {
+        let detail = english_error(text[file.len()..text.len()].clone())
+        return "File unavailable: ${detail}"
+    }
+    let bullet = "    ●    "
+    let arrow = "  ›"
+    if text.starts_with(bullet) {
+        let color = english_color(text[bullet.len()..text.len()])
+        if !color.is_empty() { return "${bullet}${color}" }
+    }
+    if text.ends_with(arrow) {
+        let color = english_color(text[0..text.len()-arrow.len()])
+        if !color.is_empty() { return "${color}${arrow}" }
+    }
+    if text.contains("   ·   ") { return english_slider(text) }
+    if text.contains("|") { return english_menu(text) }
+    let color = english_color(text)
+    if !color.is_empty() { return color }
+    let control = english_control(text)
+    if !control.is_empty() { return control }
+    let choice = english_choice(text)
+    if !choice.is_empty() { return choice }
+    english_error(text)
+}
+
+test "English covers every page title and the Android dictation resources" {
+    let s: [f32; 64] = [0.0; 64]
+    for i in 1..9 {
+        let title = page_title(i.to_f32())
+        assert english(title) != title
+    }
+    for i in 1..26 {
+        let message = resource(i.to_i32(),s)
+        if !message.is_empty() { assert english(message) != message }
+    }
+    for i in 40..50 {
+        let value = resource(i.to_i32(),s)
+        assert english(value) == value
+    }
+    for i in 100..120 {
+        let value = resource(i.to_i32(),s)
+        assert english(value) == value
+    }
+}
+
+test "English app filters and size targets only substitute numeric arguments" {
+    let s: [f32; 64] = [0.0; 64]
+    s[MODE] = 1.0
+    assert english(mode_summary(s)) == "Selected: 0"
+    s[MODE] = 2.0
+    s[SELECTED] = 127.0
+    assert english(mode_summary(s)) == "Excluded: 127"
+    assert english("Mostra la goccia solo nelle app selezionate (1).") == "Show the drop only in selected apps (1)."
+    assert english("Nascondi la goccia nelle app selezionate (127).") == "Hide the drop in selected apps (127)."
+    assert english("Dimensione nelle altre app: 125%") == "Size in other apps: 125%"
+    assert english("Solo io") == "Solo io"
+    assert english("Escluse: 💧") == "Escluse: 💧"
+    assert english("Dimensione nelle altre app: %") == "Dimensione nelle altre app: %"
+}
+
+test "English note dates keep the time and model label intact" {
+    let months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
+    for i in 0..12 {
+        assert english(month_name(i.to_i64()+1)) == months[i]
+    }
+    assert english(note_date(0,0)) == "1 Jan · 00:00"
+    let label = host_label(100,3600000,1709164800000,"Rosa  ·  dic 💧")
+    assert english(label) == "29 Feb · 01:00  ·  Rosa  ·  dic 💧"
+    assert english("1 gen · oggi") == "1 gen · oggi"
+}
+
+test "English theme options preserve menu indices and names in prompts" {
+    let options = std.bytes.Bytes.new()
+    editor_options(r#"{"material":"metal","effect":"helix"}"#,false,mut options)?
+    let menus = std.text.from_utf8_lossy(options).split("\0")
+    assert english(menus[0]) == "Liquid Metal|Pixel|Liquid Glass|Blood"
+    let titles = english(menus[2]).split("|")
+    assert titles.len() == 16 && titles[6].is_empty() && titles[7].is_empty()
+    assert titles[0] == "Overall speed" && titles[15] == "Idle speed"
+    assert english(menus[3]) == "On" && english(menus[4]).ends_with("Copy to other apps")
+    assert english("   Animazione   ·   Cerchi") == "   Animation   ·   Ripples"
+    assert english("Apertura   ·   200 ms") == "Opening   ·   200 ms"
+    assert english(host_label(101,2,0,"")) == "Lilac  ›"
+    assert english("Rimuovere Rosa?") == "Remove Rosa?"
+    assert english("Tema non valido: Controlla il tema al byte 42") == "Invalid theme: Check the theme at byte 42"
+    assert english("File non disponibile: Salva") == "File unavailable: Salva"
+    for value in ["Goccia di sangue","Ametista","Eclissi","Corolla","Ninfea","Aurora","✓  Rosa","Rosa  ✎","Oro|💧","  Salva  ",""] {
+        assert english(value) == value
+    }
+}

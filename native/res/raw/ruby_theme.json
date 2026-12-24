@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "name": "Goccia di sangue",
+  "home": {"material":"blood", "effect":"rain", "accent":"#ff405d", "openMs":535, "closeMs":470},
+  "floating": {"material":"blood", "effect":"rain", "accent":"#ff405d", "openMs":535, "closeMs":470}
+}

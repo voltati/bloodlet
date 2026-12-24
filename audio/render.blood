@@ -1,0 +1,131 @@
+namespace goccia_audio
+
+// LiquidButton passes frame constants and a read-only table of resting vertices.
+// The end of the output array holds one reusable row of trigonometric terms.
+@export("goccia_metal")
+pub fn metal(p: [f32], vertices: [f32], mut mesh: [f32]) -> i32 {
+    deform(p,vertices,mut mesh)
+}
+
+fn deform(p: [f32], vertices: [f32], mut mesh: [f32]) -> i32 {
+    let cells = p[0].to_u64()
+    let n = cells + 1
+    let table = 2 * n * n
+    let t = p[1]
+    let size = p[2]
+    let opening = p[3]
+    let z = 1.0 - opening
+    let ca = p[4]
+    let sa = p[5]
+    let cap = p[6]
+    let tension = p[7]
+    let ripple = p[8]
+    let voice = p[9]
+    let travel = p[10]
+    let neck = p[11]
+    let drift = p[12]
+    if z != 0.0 {
+        for i in 0..n {
+            let x = i.to_f32() / cells.to_f32() - 0.5
+            let j = table + 9 * i
+            mesh[j] = x
+            mesh[j + 1] = std.f32.sin(x * 4.0)
+            mesh[j + 2] = std.f32.cos(x * 4.0)
+            mesh[j + 3] = std.f32.sin(x * 9.0 + 2.0 * t)
+            mesh[j + 4] = std.f32.cos(x * 9.0 + 2.0 * t)
+            mesh[j + 5] = std.f32.sin(x * 8.0 - 2.0 * t)
+            mesh[j + 6] = std.f32.cos(x * 8.0 - 2.0 * t)
+            mesh[j + 7] = 0.009 * std.f32.sin(x * 7.0 - t)
+            mesh[j + 8] = 0.008 * std.f32.cos(x * 8.0 + t)
+        }
+    }
+    for row in 0..n {
+        let y = table + row * 9
+        for col in 0..n {
+            let x = table + col * 9
+            let k = 2 * (row * n + col)
+            let mx: f32 = 0.0
+            let my: f32 = 0.0
+            if z != 0.0 {
+                let a = mesh[y+3]*mesh[x+2] + mesh[y+4]*mesh[x+1]
+                let b = mesh[x+6]*mesh[y+2] - mesh[x+5]*mesh[y+1]
+                let u = size * (mesh[x] + 0.019*a + mesh[x+7])
+                let v = size * (mesh[y] + 0.021*b + mesh[y+8])
+                mx = (u*ca - v*sa)*z
+                my = (v*ca + u*sa + drift)*z
+            }
+            if opening != 0.0 {
+                let j = k * 2
+                let sx = vertices[j]
+                let sy = vertices[j+1]
+                let spread = vertices[j+2]
+                let flow = vertices[j+3]
+                let center = 1.0 - spread*spread
+                mx += (sx*cap + flow*ripple)*opening + travel*spread
+                my += (sy*(cap + (1.0-center)*1.9*tension + voice) +
+                       flow*(ripple + 2.0*tension))*opening - center*neck*sy
+            }
+            mesh[k] = mx
+            mesh[k+1] = my
+        }
+    }
+    1
+}
+
+@export("goccia_wave")
+pub fn wave(p: [f32], bars: [f32], mut samples: [f32]) -> i32 {
+    interpolate(p,bars,mut samples)
+}
+
+fn interpolate(p: [f32], bars: [f32], mut samples: [f32]) -> i32 {
+    let f = p[0]
+    for i in 0..bars.len() {
+        let next = bars[std.num.min(i + 1, bars.len() - 1)]
+        samples[i] = std.num.min((bars[i]*(1.0-f)+next*f)*1.3, 1.0)
+    }
+    1
+}
+
+// Three floats per dot: brightness, radius multiplier and horizontal position.
+@export("goccia_pixel")
+pub fn pixel(p: [f32], samples: [f32], mut dots: [f32]) -> i32 {
+    raster(p,samples,mut dots)
+}
+
+fn raster(p: [f32], samples: [f32], mut dots: [f32]) -> i32 {
+    let t = p[0]
+    let opening = p[1]
+    let decode = p[2]
+    let cancel = p[3]
+    let idle = 1.0 - opening
+    for col in 0..43 {
+        let i = col.to_f32() - 21.0
+        let u = i/21.0
+        let envelope = 1.0 - std.f32.abs(u)*0.72
+        let pos = (u+1.0)*0.5*(samples.len()-1).to_f32()
+        let j = pos.to_u64()
+        let sample = samples[j]+(samples[std.num.min(j+1,samples.len()-1)]-samples[j])*(pos-j.to_f32())
+        let resting = (0.34+0.54*std.f32.abs(std.f32.sin(6.0*u-2.0*t))+0.22*std.f32.cos(17.0*u+3.0*t))*envelope
+        let volume = resting*idle + (sample*(1.0-decode)+decode*(0.48+0.4*std.f32.sin(u*6.0-10.0*t)))*opening +
+            cancel*0.2*(1.0+std.f32.sin(std.f32.abs(u)*14.0-7.0*t))
+        let clear = 1.0-cancel*(1.0-std.f32.clamp((std.f32.abs(i)-3.0)/1.5,0.0,1.0))
+        let shift = 0.37*std.f32.sin(u*7.0-2.0*t)*idle
+        for row in 0..7 {
+            let distance = std.f32.abs(row.to_f32()-3.0-shift)
+            let v = std.f32.clamp(1.24+volume*(1.12+1.9*opening)-distance,0.0,1.0)
+            let k = (col*7+row)*3
+            dots[k] = v*clear*(0.47+0.5*envelope)*(if distance < 0.55 { 1.0 } else { 0.7 })
+            dots[k+1] = (0.73+0.27*v)*clear
+            dots[k+2] = i*p[4]
+        }
+    }
+    1
+}
+
+test "interpolate samples with clipping at full volume" {
+    let params: Vec<f32> = [0.5]
+    let bars: Vec<f32> = [0.0, 0.5, 1.0]
+    let out: Vec<f32> = [0.0, 0.0, 0.0]
+    assert wave(params, bars, mut out) == 1
+    assert out[0] == 0.325 && out[2] == 1.0
+}

@@ -1,0 +1,172 @@
+namespace goccia_audio
+
+const IMPORT_ENTRIES: u64 = 16
+const IMPORT_PATH: u64 = 255
+const IMPORT_TOTAL: u64 = 3*1024*1024*1024
+
+// ZipFile needs the original spelling. Only the fixed output names below
+// are filesystem destinations; never clean up or reinterpret a ZIP path.
+fn import_folder(name: str) -> bool {
+    if name.is_empty() || name.starts_with(".") || name.ends_with(".") || name != name.trim() { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { continue }
+        if c != '-' && c != '_' && c != '.' && c != ' ' && c != '(' && c != ')' { return false }
+    }
+    true
+}
+
+fn import_metadata(name: str) -> bool {
+    let lower = std.bytes.Bytes.new()
+    for c in name.chars() {
+        if c > 127 { return false }
+        lower.push_byte(std.text.lower_char(c).to_u8())
+    }
+    let text = std.text.from_utf8_lossy(lower)
+    for stem in ["readme","license","licence"] {
+        if text == stem || text == "${stem}.md" || text == "${stem}.txt" { return true }
+    }
+    false
+}
+
+fn import_role(name: str) -> u64 fails { std.Malformed } {
+    if name == "tokens.txt" { return 0 }
+    if name == "encoder.onnx" || name == "encoder.int8.onnx" { return 1 }
+    if name == "decoder.onnx" || name == "decoder.int8.onnx" { return 2 }
+    if name == "joiner.onnx" || name == "joiner.int8.onnx" { return 3 }
+    fail std.Malformed { at:0 }
+}
+
+fn checked_import(raw: str, free: i64, mut bytes: std.bytes.Bytes) -> bool fails { std.Malformed } {
+    // Bound the split even if all the input bytes are separators.
+    if free < 0 || raw.len() > IMPORT_ENTRIES*(IMPORT_PATH+23) { return false }
+    let fields = raw.split("\0")
+    if fields.len() < 9 || fields.len() > IMPORT_ENTRIES*3 || fields.len()%3 != 0 { return false }
+    let seen = std.Set.new<str>()
+    let folder = ""
+    let prefix = ""
+    let sources: [u64; 4] = [0,0,0,0]
+    let sizes: [u64; 4] = [0,0,0,0]
+    let total: u64 = 0
+    for i in 0..(fields.len()/3) {
+        let path = fields[3*i]
+        if path.is_empty() || path.len() > IMPORT_PATH || !seen.insert(path.clone()) { return false }
+        let size = asset_number(fields[3*i+1],MAX_ASSET)?
+        let _ = asset_number(fields[3*i+2],4294967295)?
+        if size == 0 { return false }
+
+        let parts = path.split("/")
+        if parts.len() > 2 || (parts.len() == 2 && !import_folder(parts[0])) { return false }
+        let name = parts[parts.len()-1]
+        let metadata = import_metadata(name)
+        // A README at the archive root may accompany a wrapped model.
+        if !metadata || parts.len() == 2 {
+            let parent = path[0..path.len()-name.len()]
+            if total == 0 && folder.is_empty() { folder = parent.clone() }
+            if folder != parent { return false }
+        }
+        if metadata {
+            if size > 1024*1024 { return false }
+            continue
+        }
+
+        let pieces = name.split("-")
+        if pieces.len() > 2 { return false }
+        let stem = if pieces.len() == 2 { pieces[0].clone() } else { "" }
+        if pieces.len() == 2 && stem != "tiny" && stem != "base" && stem != "small" { return false }
+        if total == 0 { prefix = stem.clone() }
+        if stem != prefix { return false }
+        let role = import_role(pieces[pieces.len()-1])?
+        if sizes[role] != 0 || (role == 0 && size > 32*1024*1024) { return false }
+        if role == 3 && !prefix.is_empty() { return false }
+        sources[role] = 3*i
+        sizes[role] = size
+        total += size
+    }
+    if sizes[0] == 0 || sizes[1] == 0 || sizes[2] == 0 { return false }
+    if total > IMPORT_TOTAL || free.to_u64() < total+STORAGE_MARGIN { return false }
+
+    // Emit only after the entire directory passed, in recognizer order.
+    let names = ["tokens.txt","encoder.onnx","decoder.onnx","joiner.onnx"]
+    let parakeet = sizes[3] != 0
+    let count: u64 = if parakeet { 4 } else { 3 }
+    if parakeet { bytes.push_byte('3') } else { bytes.push_byte('2') }
+    for role in 0..count {
+        bytes.push_byte(0)
+        append_column(mut bytes,fields[sources[role]])
+        append_column(mut bytes,names[role])
+        bytes.push_u64(sizes[role])
+    }
+    true
+}
+
+fn import_plan(raw: str, free: i64, mut bytes: std.bytes.Bytes) -> bool {
+    try { checked_import(raw,free,mut bytes)? } catch {
+        std.Malformed { .. } => false
+    }
+}
+
+test "ZIP import sorts wrapped Whisper files and reserves space only for selected files" {
+    let raw = "README.md\0123\00\0pack/tiny-decoder.int8.onnx\030\04294967295\0pack/LICENSE\09\012\0pack/tiny-tokens.txt\010\014\0pack/tiny-encoder.int8.onnx\020\015"
+    let out = std.bytes.Bytes.new()
+    let needed = STORAGE_MARGIN.to_i64()+60
+    assert !import_plan(raw,-1,mut out)
+    assert !import_plan(raw,needed-1,mut out)
+    assert out.is_empty()
+    assert import_plan(raw,needed,mut out)
+    assert out.to_str()? == "2\0pack/tiny-tokens.txt\0tokens.txt\010\0pack/tiny-encoder.int8.onnx\0encoder.onnx\020\0pack/tiny-decoder.int8.onnx\0decoder.onnx\030"
+}
+
+test "ZIP import accepts flat Parakeet and fp32 Whisper layouts" {
+    let raw = "encoder.int8.onnx\0650000001\01\0tokens.txt\08\02\0decoder.int8.onnx\015\03"
+    let out = std.bytes.Bytes.new()
+    assert import_plan("joiner.int8.onnx\07\04\0${raw}",2000000000,mut out)
+    assert out.to_str()? == "3\0tokens.txt\0tokens.txt\08\0encoder.int8.onnx\0encoder.onnx\0650000001\0decoder.int8.onnx\0decoder.onnx\015\0joiner.int8.onnx\0joiner.onnx\07"
+    for prefix in ["","base-","small-"] {
+        let model = "${prefix}encoder.onnx\01\00\0${prefix}decoder.onnx\02\00\0${prefix}tokens.txt\03\00"
+        let plan = std.bytes.Bytes.new()
+        assert import_plan(model,1000000000,mut plan)
+        assert plan.to_str()? == "2\0${prefix}tokens.txt\0tokens.txt\03\0${prefix}encoder.onnx\0encoder.onnx\01\0${prefix}decoder.onnx\0decoder.onnx\02"
+    }
+}
+
+test "ZIP import rejects unsafe paths, unrelated files, mixed models and duplicate roles" {
+    let raw = "a/base-encoder.onnx\01\02\0a/base-decoder.onnx\03\04\0a/base-tokens.txt\05\06"
+    let out = std.bytes.Bytes.new()
+    for path in ["/","../","./","C:/","a\\b/","a//","a/b/","a/../","a\n/"] {
+        assert !import_plan(raw.replace("a/",path),1000000000,mut out)
+    }
+    for extra in ["a/base-encoder.onnx","a/base-encoder.int8.onnx","a/base-joiner.onnx","a/other.onnx","../README","a/README.exe"] {
+        assert !import_plan("${raw}\0${extra}\01\02",1000000000,mut out)
+    }
+    for name in ["base-tokens.txt","b/base-tokens.txt","a/small-tokens.txt","a/tokens.txt"] {
+        assert !import_plan(raw.replace("a/base-tokens.txt",name),1000000000,mut out)
+    }
+    assert !import_plan(raw.replace("base-","unknown-"),1000000000,mut out)
+    assert !import_plan(raw.replace("a/base-encoder.onnx",""),1000000000,mut out)
+    assert !import_plan(raw.replace("a/base-encoder.onnx","a/"),1000000000,mut out)
+    let long = "a"
+    for i in 0..8 { long.push(long.clone()) }
+    assert !import_plan(raw.replace("a/","${long}/"),1000000000,mut out)
+    assert out.is_empty()
+}
+
+test "ZIP import rejects missing entries, malformed triplets and excessive sizes or counts" {
+    let pair = "tokens.txt\02\00\0encoder.onnx\02147483647\01"
+    let out = std.bytes.Bytes.new()
+    assert !import_plan("",9000000000,mut out)
+    assert !import_plan(pair,9000000000,mut out)
+    for tail in ["","1","1\0","1\02\0","0\01","-1\01","1\0-1","1\04294967296","2147483648\00","1073741824\00"] {
+        assert !import_plan("${pair}\0decoder.onnx\0${tail}",9000000000,mut out)
+    }
+    let raw = "${pair}\0decoder.onnx\04\05"
+    assert !import_plan("${raw}\0README\01\0missing",9000000000,mut out)
+    assert !import_plan("${raw}\0README\01\01\0README\02\02",9000000000,mut out)
+    assert !import_plan("${raw}\0LICENSE\01048577\01",9000000000,mut out)
+    assert !import_plan(raw.replace("txt\02","txt\033554433"),9000000000,mut out)
+    for name in ["README","readme","Readme","LICENSE","License","license","LICENCE"] {
+        raw.push("\0${name}\01\00\0${name}.txt\01\00")
+    }
+    assert !import_plan(raw,9000000000,mut out)
+    assert out.is_empty()
+}

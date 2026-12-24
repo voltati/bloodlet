@@ -1,0 +1,173 @@
+namespace goccia_audio
+
+// The static reflection and the moving transmitted wave are separate.
+// The normal, refraction and dispersion are evaluated in Blood on all
+// Android versions. Only the application's own wave is sampled.
+fn lens_normal(x: f32, y: f32, radius: f32) -> Ray {
+    let slope = mix(0.61,0.995,smooth((radius-0.30)/0.70))
+    let u = x*slope
+    let v = y*slope
+    let z = std.f32.sqrt(std.num.max(0.0001,1.0-u*u-v*v))
+    normalize_ray(u,v,z)
+}
+
+fn projection(x: f32, y: f32, n: Ray, index: f32) -> Ray {
+    let direction = transmission(n,index)
+    let depth = 0.63+0.61*n.z
+    let travel = -depth/direction.z
+    Ray {
+        x:x+direction.x*travel,
+        y:y+direction.y*travel,
+        z:direction.z
+    }
+}
+
+fn ribbon(x: f32, y: f32, t: f32) -> f32 {
+    let envelope = 0.22+0.78*sq(std.f32.cos(x*2.7+0.42*t))
+    let offset = std.f32.sin(x*3.1+t)*0.19
+        + std.f32.sin(x*4.4-0.63*t)*0.11
+    let band = (y+offset)/envelope
+    let stripe = 0.5+0.5*std.f32.cos(band*170.0)
+    let strands = stripe*stripe*stripe
+    let core = std.f32.exp(-band*band*19.0)
+    let soft = std.f32.exp(-band*band*6.0)
+    core*(0.18+0.68*strands)+0.16*soft
+}
+
+fn light_field(n: Ray, x: f32, y: f32, r: f32) -> Light {
+    let angle = std.f32.atan2(y,x+0.00001)
+    let image = reflected(n)
+    let gradient = unit(0.5+0.5*image.x)
+    let sky = Light {
+        r:mix(0.29,0.69,gradient),
+        g:mix(0.83,0.48,gradient),
+        b:1.0
+    }
+    let color = Light { r:0.018,g:0.024,b:0.045 }
+    let strip_y = image.y+0.32*image.x+0.74
+    let key = bell(strip_y*10.0)*smooth((image.z+0.2)/0.85)
+    let dot = unit(-0.455*n.x-0.659*n.y+0.599*n.z)
+    let glint = std.f32.pow(dot,45.0)
+    let caustic = bell((r-0.88)*13.0)*smooth((n.y+0.25*n.x-0.05)/0.90)
+    let side = bell((r-0.94)*25.0)*sq(std.f32.sin(2.0*angle-0.6))
+    let reflection = fresnel(n.z,1.51)
+    let rim = bell((r-0.989)*93.0)*(0.43+0.57*sq(std.f32.cos(angle-0.92)))
+    let reflected_sky = 0.12+0.24*n.y*n.y+0.68*caustic+0.73*side+0.42*reflection
+    illuminate(mut color,sky.r,sky.g,sky.b,reflected_sky)
+    illuminate(mut color,1.0,1.0,1.0,0.32*key+0.95*glint+0.58*reflection+0.88*rim)
+    illuminate(mut color,0.69,0.48,1.0,0.2*bell((r-0.78)*10.0)*unit(-n.x))
+    color
+}
+
+fn lens_pixel(x: f32, y: f32, pitch: f32) -> i32 {
+    let r = std.f32.sqrt(x*x+y*y)
+    if r >= 1.0+pitch { return 0 }
+    let n = lens_normal(x,y,r)
+    let red = projection(x,y,n,1.48)
+    let green = projection(x,y,n,1.51)
+    let blue = projection(x,y,n,1.55)
+    let l = light_field(n,x,y,r)
+    let gradient = smooth((x+1.0)*0.5)
+    let energy = mix(0.42,0.92,smooth((r-0.42)/0.52))
+    l.r += ribbon(red.x,red.y,0.0)*mix(0.29,0.69,gradient)*energy
+    l.g += ribbon(green.x,green.y,0.0)*mix(0.83,0.48,gradient)*energy
+    l.b += ribbon(blue.x,blue.y,0.0)*energy
+    let bevel = smooth((r-0.68)/0.32)
+    let mask = smooth(0.5+(1.0-r)/pitch)
+    let opacity = mask*(0.54+0.46*bevel)
+    argb(opacity,
+        std.f32.round(255.0*unit(l.r)).to_i32(),
+        std.f32.round(255.0*unit(l.g)).to_i32(),
+        std.f32.round(255.0*unit(l.b)).to_i32())
+}
+
+@derive(Copy)
+struct Lens {
+    radius: f32
+    travel: f32
+    idle: f32
+    displacement: f32
+    phase: f32
+}
+
+fn lens_geometry(f: Frame) -> Lens {
+    let phase = f.open*std.f32.PI
+    let recoil = std.f32.sin(phase*3.0)*std.f32.sin(phase)
+    let r = mix(f.size*0.433,f.cap,f.open)*(1.0-0.12*recoil)
+    let travel = std.num.max(0.0,f.travel+recoil*6.0)
+    Lens {
+        radius:r,
+        travel,
+        idle:1.0-f.open,
+        displacement:0.055+0.026*f.voice,
+        phase:2.0*f.time
+    }
+}
+
+fn lens_mesh(mut out: [f32], f: Frame, g: Lens) {
+    let cells: u64 = if f.mini { 24 } else { 40 }
+    for row in 0..=cells {
+        let y = row.to_f32()/cells.to_f32()*2.08-1.04
+        let dx = std.f32.sin(3.0*y+g.phase*0.8333333)
+        let cap = std.f32.sqrt(std.num.max(0.0,1.0-y*y))
+        for col in 0..=cells {
+            let x = col.to_f32()/cells.to_f32()*2.08-1.04
+            let r2 = x*x+y*y
+            let dy = std.f32.sin(x*3.6+g.phase)
+            let interior = unit(1.0-r2)
+            let distort = g.displacement*g.idle*interior
+            let edge = (0.012+0.009*g.idle)*g.idle
+            let u = x+dx*(0.44*distort+edge)
+            let v = y+dy*(distort+edge)
+            let band = std.num.max(0.08,0.28*cap)
+            let shift = std.f32.clamp(x/band,-1.0,1.0)
+            let k = 8000+2*(row*(cells+1)+col)
+            out[k] = u*g.radius+shift*g.travel
+            out[k+1] = v*g.radius
+        }
+    }
+    emit(mut out,8,cells.to_f32(),8000.0,0.0,0.0,2.0,f.color,1.0,0.0)
+}
+
+fn transmitted_curve(x: f32, t: f32, strand: f32) -> f32 {
+    let envelope = 0.22+0.78*sq(std.f32.cos(x*2.7+5.0*t/12.0))
+    let y = -std.f32.sin(x*3.1+t)*0.19-std.f32.sin(x*4.4-2.0*t/3.0)*0.11
+    y+strand*envelope
+}
+
+fn moving_light(mut out: [f32], f: Frame, g: Lens) {
+    if g.idle < 0.01 { return }
+    let range: f32 = if f.mini { 0.91 } else { 1.84 }
+    let steps: u64 = if f.mini { 24 } else { 76 }
+    let blue = blend(f.color,0x4ad4ff,0.38)
+    let violet = blend(f.color,0xb07aff,0.47)
+    let lines: u64 = if f.mini { 3 } else { 7 }
+    let center = (lines-1).to_f32()*0.5
+    for i in 0..lines {
+        let delta = i.to_f32()-center
+        let strand = delta*0.048
+        let strength = 1.0-std.f32.abs(delta)/(center+1.0)
+        let line = Strand {
+            blue,violet,
+            strength:strength*g.idle,
+            width:if f.mini { 0.8 } else { 1.08+strength*0.58 },
+            extent:range
+        }
+        strand_points(mut out,f,g,line,strand,steps,POINTS_START+4*steps*i)
+    }
+}
+
+fn glass(mut out: [f32], f: Frame) -> f32 {
+    let g = lens_geometry(f)
+    let w = g.radius+g.travel
+    let height = g.radius*2.0
+    let base = blend(0,f.color,0.16)
+    let opacity = if f.mini { 0.49+0.25*f.open } else { 0.88 }
+    box(mut out,-w,-g.radius,2.0*w,height,g.radius,base,opacity)
+    if !f.mini {
+        glow(mut out,0.0,0.0,w*1.7,g.radius*0.55,f.color,0.31*g.idle)
+    }
+    moving_light(mut out,f,g)
+    lens_mesh(mut out,f,g)
+    g.travel
+}

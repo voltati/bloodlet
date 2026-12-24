@@ -1,0 +1,100 @@
+namespace goccia_audio
+
+const IMPORTED: u64 = 46
+const IMPORTING: u64 = 47
+const RESTORE_IMPORT: i32 = -70
+const PICK_MODEL: i32 = 73
+const SELECT_IMPORT: i32 = 74
+const START_IMPORT: i32 = 75
+const IMPORT_WHISPER: i32 = 76
+const IMPORT_PARAKEET: i32 = 77
+const IMPORT_FAILED: i32 = 78
+const REMOVED_MODEL: i32 = 79
+const REMOVE_MODEL: i32 = 80
+const OPEN_ZIP: i32 = 28
+const READ_ZIP: i32 = 29
+const DELETE_MODEL: i32 = 30
+
+const IMPORT_HELP: str = "Parakeet rileva la lingua. Whisper usa l’italiano.\n\nScegli o trascina qui un file ZIP sherpa-onnx da una fonte fidata. Servono i file ONNX encoder e decoder e il file dei token. Per Parakeet aggiungi anche il joiner. Un nuovo modello sostituisce quello importato."
+
+fn model_english(text: str) -> str {
+    if text == IMPORT_HELP {
+        return "Parakeet detects the language. Whisper uses English.\n\nChoose or drop a trusted sherpa-onnx ZIP here. Include the encoder and decoder ONNX files and the tokens file. For Parakeet, also include the joiner. A new import replaces the previous one."
+    }
+    match text {
+        "NVIDIA · 25 lingue" => "NVIDIA · 25 languages",
+        "OpenAI · Italiano" => "OpenAI · English",
+        "Modello importato" => "Imported model",
+        "Importa modello ZIP" => "Import model ZIP",
+        "Sostituisci modello ZIP" => "Replace model ZIP",
+        "Rimuovi modello importato" => "Remove imported model",
+        "Verifica del modello…" => "Checking model…",
+        "Modello importato e selezionato." => "Model imported and selected.",
+        "Importazione non riuscita. Controlla il formato ZIP e lo spazio disponibile." => "Import failed. Check the ZIP format and available storage.",
+        "Modello rimosso." => "Model removed.",
+        "Impossibile rimuovere il modello." => "Couldn’t remove the model.",
+        _ => english(text)
+    }
+}
+
+fn restore_import(mut s: [f32], kind: f32) {
+    s[IMPORTED] = if kind == 2.0 || kind == 3.0 { kind } else { 0.0 }
+    if s[MODEL] >= 2.0 && s[MODEL] != s[IMPORTED] { s[MODEL] = 0.0 }
+}
+
+fn model_event(mut s: [f32], event: i32) -> i32 {
+    if s.len() <= IMPORTING || s[PHASE] != IDLE { return IGNORE }
+    if s[IMPORTING] == 1.0 {
+        if event == IMPORT_FAILED {
+            s[IMPORTING] = 0.0
+            return REFRESH
+        }
+        if event == REMOVED_MODEL {
+            restore_import(mut s,0.0)
+        } else if event == IMPORT_WHISPER || event == IMPORT_PARAKEET {
+            s[IMPORTED] = (event-IMPORT_WHISPER+2).to_f32()
+            s[MODEL] = s[IMPORTED]
+        } else { return IGNORE }
+        s[IMPORTING] = 0.0
+        return SAVE
+    }
+    if s[PAGE] != MODELS { return IGNORE }
+    if event == PICK_MODEL { return OPEN_ZIP }
+    if event == START_IMPORT {
+        s[IMPORTING] = 1.0
+        return READ_ZIP
+    }
+    if s[IMPORTED] == 0.0 { return IGNORE }
+    if event == SELECT_IMPORT {
+        s[MODEL] = s[IMPORTED]
+        s[PAGE] = SETTINGS
+        return SAVE
+    }
+    if event == REMOVE_MODEL {
+        s[IMPORTING] = 1.0
+        return DELETE_MODEL
+    }
+    IGNORE
+}
+
+test "a replacement is exclusive and failed validation preserves the last working model" {
+    let s: [f32; 64] = [0.0; 64]
+    s[PAGE] = MODELS
+    assert dispatch(mut s,SELECT_IMPORT) == IGNORE
+    assert dispatch(mut s,START_IMPORT) == READ_ZIP
+    assert dispatch(mut s,50) == IGNORE
+    assert dispatch(mut s,START_IMPORT) == IGNORE
+    assert dispatch(mut s,IMPORT_WHISPER) == SAVE
+    assert s[MODEL] == 2.0 && valid_state(s)
+    assert dispatch(mut s,START_IMPORT) == READ_ZIP
+    assert dispatch(mut s,IMPORT_FAILED) == REFRESH
+    assert s[MODEL] == 2.0 && s[IMPORTED] == 2.0
+    assert dispatch(mut s,REMOVE_MODEL) == DELETE_MODEL
+    assert dispatch(mut s,REMOVED_MODEL) == SAVE
+    assert s[MODEL] == 0.0 && s[IMPORTED] == 0.0
+    s[MODEL] = 3.0
+    restore_import(mut s,3.0)
+    assert stored_value(MODEL,s[MODEL].to_i32()) == "ImportedParakeet"
+    restore_import(mut s,0.0)
+    assert s[MODEL] == 0.0
+}

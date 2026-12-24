@@ -1,0 +1,95 @@
+namespace goccia_audio
+
+// The resource IDs from first up to kind are the files in Sherpa order.
+// The cache and recognizer must agree on both that order and the basenames.
+struct SpeechLayout {
+    first: i32
+    kind: i32
+    language: i32
+    folder: str
+}
+
+// The APK cache accepts only bundled ordinals. Imported models share their
+// recognizer configuration but must never fall back to bundled weights.
+fn speech_family(model: i32) -> i32 {
+    match model {
+        2 => 1,
+        3 => 0,
+        _ => model
+    }
+}
+
+fn speech_layout(model: i32) -> SpeechLayout fails { std.Malformed } {
+    match model {
+        0 => SpeechLayout { first:40,kind:44,language:0,folder:"parakeet" },
+        1 => SpeechLayout { first:45,kind:48,language:49,folder:"tiny" },
+        _ => { fail std.Malformed { at:0 } }
+    }
+}
+
+fn speech_asset(layout: SpeechLayout, index: u64) -> str {
+    let empty: Vec<f32> = []
+    resource(layout.first+index.to_i32(),empty)
+}
+
+fn speech_basename(layout: SpeechLayout, path: str) -> str {
+    path[layout.folder.len()+1..path.len()].clone()
+}
+
+// Core.process(90): only a bundled model can use AssetManager. The staging
+// directory and the active import use the same normalized filenames.
+fn speech_paths(model: i32, directory: str, mut bytes: std.bytes.Bytes) -> bool {
+    let family = speech_family(model)
+    let layout = try { speech_layout(family)? } catch {
+        std.Malformed { .. } => { return false }
+    }
+    if model != family && directory.is_empty() { return false }
+    if !directory.is_empty() && (!directory.starts_with("/") || directory.contains("\0")) { return false }
+    for i in 0..(layout.kind-layout.first).to_u64() {
+        if i > 0 { bytes.push_byte(0) }
+        if !directory.is_empty() {
+            bytes.push_str(directory)
+            if !directory.ends_with("/") { bytes.push_byte('/') }
+        }
+        if model != family {
+            bytes.push_str(match i {
+                0 => "tokens.txt",
+                1 => "encoder.onnx",
+                2 => "decoder.onnx",
+                _ => "joiner.onnx"
+            })
+        } else {
+            let path = speech_asset(layout,i)
+            if directory.is_empty() { bytes.push_str(path) }
+            else { bytes.push_str(speech_basename(layout,path)) }
+        }
+    }
+    true
+}
+
+test "imported models require disk files and use the same names at validation and playback" {
+    let whisper = std.bytes.Bytes.new()
+    assert speech_paths(2,"/stage",mut whisper)
+    assert std.text.from_utf8_lossy(whisper) == "/stage/tokens.txt\0/stage/encoder.onnx\0/stage/decoder.onnx"
+    let parakeet = std.bytes.Bytes.new()
+    assert speech_paths(3,"/files/model-import",mut parakeet)
+    assert std.text.from_utf8_lossy(parakeet) == "/files/model-import/tokens.txt\0/files/model-import/encoder.onnx\0/files/model-import/decoder.onnx\0/files/model-import/joiner.onnx"
+    let bad = std.bytes.Bytes.new()
+    assert !speech_paths(3,"",mut bad)
+    assert !speech_paths(2,"relative",mut bad)
+    assert !speech_paths(4,"/stage",mut bad)
+    assert bad.len() == 0
+}
+
+test "Sherpa receives ordered APK paths or flat paths under the verified revision" {
+    let apk = std.bytes.Bytes.new()
+    assert speech_paths(0,"",mut apk)
+    assert std.text.from_utf8_lossy(apk) == "parakeet/tokens.txt\0parakeet/encoder.int8.onnx\0parakeet/decoder.int8.onnx\0parakeet/joiner.int8.onnx"
+    let cache = std.bytes.Bytes.new()
+    assert speech_paths(1,"/cache/é/",mut cache)
+    assert std.text.from_utf8_lossy(cache) == "/cache/é/tiny-tokens.txt\0/cache/é/tiny-encoder.int8.onnx\0/cache/é/tiny-decoder.int8.onnx"
+    let bad = std.bytes.Bytes.new()
+    assert !speech_paths(2,"",mut bad)
+    assert !speech_paths(1,"/cache\0another",mut bad)
+    assert bad.len() == 0
+}

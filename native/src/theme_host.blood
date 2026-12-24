@@ -1,0 +1,232 @@
+namespace goccia_audio
+
+// The source editor receives the compact, validated pack. Insert whitespace
+// without changing numeric literals, escaped keys, or the contents of strings.
+fn theme_source(raw: str) -> str {
+    let pretty = std.bytes.Bytes.with_capacity(raw.len())
+    let depth: u64 = 0
+    let quoted_text = false
+    let escape = false
+    let previous: u8 = 0
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if quoted_text {
+            pretty.push_byte(c)
+            if !escape && c == '"' { quoted_text = false }
+            escape = !escape && c == '\\'
+        } else {
+            if c <= 32 { continue }
+            let closing = c == '}' || c == ']'
+            let opened = previous == '{' || previous == '['
+            if closing {
+                if depth == 0 { return raw.clone() }
+                depth -= 1
+            }
+            if previous == ',' || (opened != closing) {
+                pretty.push_byte(10)
+                for j in 0..depth { pretty.push_str("  ") }
+            }
+            if previous == ':' { pretty.push_byte(32) }
+            pretty.push_byte(c)
+            if c == '{' || c == '[' { depth += 1 }
+            quoted_text = c == '"'
+        }
+        if pretty.len() > 65536 { return raw.clone() }
+        previous = c
+    }
+    std.text.from_utf8_lossy(pretty)
+}
+
+// Preserve literal hyphens; each run of other separators contributes one.
+// Delay separators until the next word to drop both leading and trailing '-'.
+fn theme_filename(name: str, mut bytes: std.bytes.Bytes) {
+    let pending: u64 = 0
+    let separator = false
+    for c in name.chars() {
+        if c == '_' || std.text.is_alphanumeric(std.text.Char(c)) {
+            if bytes.len() > 0 {
+                for i in 0..pending { bytes.push_byte('-') }
+            }
+            let _ = bytes.push_scalar(c)
+            pending = 0
+        } else if c == '-' || !separator {
+            pending += 1
+        }
+        separator = c != '-' && pending > 0
+    }
+    if bytes.len() == 0 { bytes.push_str("Tema") }
+    bytes.push_str(".goccia")
+}
+
+fn editor_effects(pixel: bool) -> Vec<i32> {
+    let ids: Vec<i32> = []
+    for i in 0..13 {
+        if pixel || !pixel_effect(i.to_i32()) { ids.push(i.to_i32()) }
+    }
+    ids
+}
+
+// Columns: material choices, effect choices, slider titles, backdrop label,
+// copy target, selected phase labels, then one menu per visible phase.
+// Keep the slider indices stable by leaving hidden titles empty.
+fn editor_options(raw: str, floating: bool, mut bytes: std.bytes.Bytes) fails { std.Malformed } {
+    let code = compile_skin(theme_table(raw)?,0)?
+    let controls: [f32; 104] = [0.0; 104]
+    let _ = theme_controls(code,mut controls)
+    let catalog = std.bytes.Bytes.new()
+    theme_catalog(mut catalog)
+    let labels = std.text.from_utf8_lossy(catalog).split("\0")
+    let materials = labels[2].split("|")
+    for i in 0..materials.len() {
+        if i == 4 && code.len() == THEME_HEADER { break }
+        if i > 0 { bytes.push_byte('|') }
+        bytes.push_str(materials[i])
+    }
+    bytes.push_byte(0)
+    let effects = labels[1].split(" ")
+    for id in editor_effects(code[ART] == 1.0) {
+        if id > 0 { bytes.push_byte('|') }
+        bytes.push_str(effects[id.to_u64()])
+    }
+    bytes.push_byte(0)
+    let titles = labels[4].split("|")
+    for i in 0..titles.len() {
+        if i > 0 { bytes.push_byte('|') }
+        if floating || controls[24+5*i] == 0.0 { bytes.push_str(titles[i]) }
+    }
+    bytes.push_byte(0)
+    append_column(mut bytes,if code[BACKDROP] == 1.0 { "Attivo" } else { "Disattivato" })
+    append_column(mut bytes,if floating { "Copia nell’app" } else { "Copia nelle altre app" })
+    let count: u64 = if floating { 4 } else { 2 }
+    let inherited = ["Generale","Generale","Predefinita","Predefinita"]
+    let curves = labels[3].split("|")
+    for i in 0..count {
+        if i > 0 { bytes.push_byte('|') }
+        let selected = controls[100+i].to_u64()
+        if selected < curves.len() { bytes.push_str(curves[selected]) }
+        else if selected == 4 { bytes.push_str(inherited[i]) }
+        else { bytes.push_str("Bézier") }
+    }
+    for i in 0..count {
+        bytes.push_byte(0)
+        bytes.push_str(labels[3])
+        bytes.push_byte('|')
+        bytes.push_str(inherited[i])
+    }
+}
+
+// Translate positions in the visible menus and shortcuts into document edits.
+// Return the same four columns as import, so the host never reparses an edit.
+fn editor_change(raw: str, floating: bool, action: i32, index: i32, text: str,
+                 mut bytes: std.bytes.Bytes) fails { std.Malformed } {
+    let t = theme_table(raw)?
+    valid_pack(t)?
+    let obj = prop(t,0,if floating { "floating" } else { "home" })
+    let edit = action
+    let value = index
+    if action == 29 {
+        theme_check(!floating,0)?
+        if index >= 22 && index <= 27 {
+            edit = 5
+            value = index-22
+        } else {
+            theme_check(index >= 64 && index <= 66,0)?
+            let code = compile_skin(t,obj)?
+            edit = 28
+            value = code[112+(index-64).to_u64()].to_i32()
+        }
+    } else if action == 4 || action == 7 {
+        let material = theme_choice(t,obj,"material",MATERIAL_NAMES,-1)?
+        if action == 4 {
+            let ids = editor_effects(material == 1)
+            theme_check(index >= 0 && index.to_u64() < ids.len(),0)?
+            value = ids[index.to_u64()]
+        } else {
+            let fallback: f32 = if material == 4 { 0.0 } else { 1.0 }
+            value = 1-theme_bool(t,obj,"backdrop",fallback)?.to_i32()
+        }
+    }
+    let changed = theme_edit(raw,t,floating,edit,value,text)?
+    let _ = theme_document(13,-1,0,false,changed,"",mut bytes)?
+}
+
+test "theme source preserves escaped punctuation, multibyte names and numeric spelling" {
+    let raw = r#"{"name":"Blu \"[{,}]:\\ è","version":1,"home":{"gain":1.20e-1,"layers":[]},"floating":{}}"#
+    let pretty = theme_source(raw)
+    assert pretty.starts_with("{\n  \"name\": ")
+    assert pretty.contains("\n    \"gain\": 1.20e-1,\n    \"layers\": []")
+    let compact = std.bytes.Bytes.new()
+    theme_compact(pretty,mut compact)
+    assert std.text.from_utf8_lossy(compact) == raw
+    let large = std.bytes.Bytes.new()
+    large.push_str("{\"name\":\"")
+    for i in 0..32760 { large.push_str("è") }
+    large.push_str("\"}")
+    let original = std.text.from_utf8_lossy(large)
+    assert theme_source(original).len() == 65536
+    let overflow = original.replace("name","names")
+    assert theme_source(overflow) == overflow
+}
+
+test "theme export names trim separators and keep script and punctuation distinctions" {
+    let name = std.bytes.Bytes.new()
+    theme_filename(" -- 💧 Più / 東京 --_3..",mut name)
+    assert std.text.from_utf8_lossy(name) == "Più-東京---_3.goccia"
+    let empty = std.bytes.Bytes.new()
+    theme_filename("... 💧--",mut empty)
+    assert std.text.from_utf8_lossy(empty) == "Tema.goccia"
+}
+
+test "theme editor offers surface-specific curves, sliders and effects" {
+    let home = std.bytes.Bytes.new()
+    editor_options(r#"{"material":"metal","effect":"helix","openCurve":[0,0,1,1]}"#,false,mut home)?
+    let first = std.text.from_utf8_lossy(home).split("\0")
+    assert first.len() == 8 && first[0].split("|").len() == 4
+    assert first[1].split("|")[5] == "Nessuno" && first[2].split("|")[6] == ""
+    assert first[3] == "Attivo" && first[5] == "Bézier|Generale" && first[6].ends_with("|Generale")
+    assert first[4] == "Copia nelle altre app"
+    let mini = std.bytes.Bytes.new()
+    editor_options(r#"{"material":"pixel","effect":"matrix","layers":[{"shape":"ellipse"}],"hideCurve":"fast"}"#,true,mut mini)?
+    let second = std.text.from_utf8_lossy(mini).split("\0")
+    assert second.len() == 10 && second[0].ends_with("|Personalizzato")
+    assert second[1].split("|")[5] == "Matrice" && second[2].split("|")[6] == "Comparsa"
+    assert second[4] == "Copia nell’app"
+    assert second[5].ends_with("|Predefinita|Scattante") && second[9].ends_with("|Predefinita")
+}
+
+test "theme edits resolve menu offsets, linked variants and custom backdrop defaults" {
+    let raw = r#"{"name":"Blu","version":1,"home":{"material":"metal","effect":"mercury"},"floating":{"material":"metal","effect":"helix","gain":1.2}}"#
+    let result = std.bytes.Bytes.new()
+    editor_change(raw,false,29,65,"",mut result)?
+    let columns = std.text.from_utf8_lossy(result).split("\0")
+    assert columns.len() == 4 && columns[0] == "Blu"
+    assert columns[1].contains("magnet") && columns[2].contains("magnet") && columns[2].contains("1.2")
+    let changed = std.bytes.Bytes.new()
+    editor_change(columns[3],true,4,5,"",mut changed)?
+    let edited = std.text.from_utf8_lossy(changed).split("\0")
+    assert edited[1] == columns[1] && edited[2].contains("none")
+    let custom = r#"{"name":"X","version":1,"home":{"material":"custom","effect":"none","layers":[{"shape":"ellipse"}]},"floating":{"material":"pixel","effect":"matrix"}}"#
+    let toggled = std.bytes.Bytes.new()
+    editor_change(custom,false,7,0,"",mut toggled)?
+    assert std.text.from_utf8_lossy(toggled).contains("\"backdrop\":true")
+}
+
+test "theme bridge retries short buffers and rejects invalid menu selections" {
+    let input = std.bytes.Bytes.new()
+    input.push_str(r#"{"name":"Blu","version":1,"home":{"material":"metal","effect":"helix"},"floating":{"material":"pixel","effect":"matrix"}}"#)
+    let empty = std.bytes.Bytes.new()
+    let small: [u8; 8] = [0; 8]
+    let out: [u8; 1024] = [0; 1024]
+    let need = data(73,4,1,12,input.view_of(),empty.view_of(),mut small)
+    assert need < -8
+    let n = data(73,4,1,12,input.view_of(),empty.view_of(),mut out)
+    assert n == -need
+    let columns = std.text.from_utf8_lossy(out[0..n.to_u64()]).split("\0")
+    assert columns.len() == 4 && columns[1].contains("helix") && columns[2].contains("sparks")
+    assert data(73,4,0,10,input.view_of(),empty.view_of(),mut out) == -1
+    assert data(73,29,1,64,input.view_of(),empty.view_of(),mut out) == -1
+    let skin = std.bytes.Bytes.new()
+    skin.push_str(columns[2])
+    let size = data(72,1,0,0,skin.view_of(),empty.view_of(),mut out)
+    assert size > 0 && std.text.from_utf8_lossy(out[0..size.to_u64()]).split("\0").len() == 10
+}

@@ -1,0 +1,115 @@
+namespace goccia_audio
+
+// CanvasHost already supports textured grids. Pack the new materials into
+// the native module's chrome atlas, leaving the 1.3 module untouched. A tile
+// uses the corresponding part of the grid; outside it, duplicate perimeter
+// vertices collapse the triangles to zero area. No shader or new JNI call.
+const ATLAS_SIDE: u64 = 4
+const ART_GRID: i32 = 25
+const ART_STAMP: i32 = 26
+const ART_START: u64 = 3600
+
+fn art_tile(id: i32) -> u64 {
+    if id < 20 { return (id-10).to_u64() }
+    if id < 30 { return (id-20+7).to_u64() }
+    (id-30+11).to_u64()
+}
+
+fn art_mesh(mut out: [f32], id: i32, grid: u64, offset: u64, alpha: f32, rgb: i32) {
+    emit(mut out,ART_GRID,grid.to_f32(),offset.to_f32(),0.0,0.0,0.0,rgb,alpha,id.to_f32())
+}
+
+fn art_stamp(mut out: [f32], id: i32, x: f32, y: f32, w: f32, h: f32,
+             angle: f32, alpha: f32, rgb: i32) {
+    emit(mut out,ART_STAMP,x,y,w,h,angle,rgb,alpha,id.to_f32())
+}
+
+fn tile_coord(u: u64, tile: u64, steps: u64) -> u64 {
+    let first = tile*steps
+    if u <= first { return 0 }
+    std.num.min(u-first,steps)
+}
+
+fn map_art(mut out: [f32], src: [f32], p: u64, start: u64, steps: u64) -> u64 {
+    let n = steps*ATLAS_SIDE
+    let tile = art_tile(out[p+8].to_i32())
+    let stamp = out[p].to_i32() == ART_STAMP
+    let cols = if stamp { 1 } else { out[p+1].to_u64() }
+    let base = if stamp { 0 } else { out[p+2].to_u64()-ART_START }
+    let theta = out[p+5]*std.f32.PI/180.0
+    let c = std.f32.cos(theta)
+    let s = std.f32.sin(theta)
+    let dest = start
+    for row in 0..=n {
+        let y = tile_coord(row,tile/ATLAS_SIDE,steps)
+        let j = std.num.min(cols-1,y*cols/steps)
+        let fy = (y*cols-j*steps).to_f32()/steps.to_f32()
+        let dy = (y.to_f32()-0.5)*out[p+4]
+        for col in 0..=n {
+            let x = tile_coord(col,tile%ATLAS_SIDE,steps)
+            if stamp {
+                let dx = (x.to_f32()-0.5)*out[p+3]
+                point_at(mut out,dest,out[p+1]+c*dx-s*dy,out[p+2]+s*dx+c*dy)
+            } else {
+                let i = std.num.min(cols-1,x*cols/steps)
+                let fx = (x*cols-i*steps).to_f32()/steps.to_f32()
+                let k = base+2*(j*(cols+1)+i)
+                let h = k+2*(cols+1)
+                for d in 0..2 {
+                    let a = mix(src[k+d],src[k+d+2],fx)
+                    let b = mix(src[h+d],src[h+d+2],fx)
+                    out[dest+d] = mix(a,b,fy)
+                }
+            }
+            dest += 2
+        }
+    }
+    out[p] = 8.0
+    out[p+1] = n.to_f32()
+    out[p+2] = start.to_f32()
+    out[p+5] = 0.0
+    dest
+}
+
+// Lower only the material commands. Every grid has its own output range;
+// reserve the tail for additional effects selected in the editor.
+fn finish_art(mut out: [f32]) {
+    let limit = out[0].to_u64()
+    let p: u64 = 2
+    let grids: u64 = 0
+    let stamps: u64 = 0
+    while p < limit {
+        if out[p].to_i32() == ART_GRID { grids += 1 }
+        if out[p].to_i32() == ART_STAMP { stamps += 1 }
+        p += 9
+    }
+    if grids+stamps == 0 { return }
+    let src: [f32; 8400] = [0.0; 8400]
+    for j in 0..8400 { src[j] = out[ART_START+j] }
+    let steps: u64 = 40/ATLAS_SIDE
+    let cost = 2*(ATLAS_SIDE+1)*(ATLAS_SIDE+1)
+    while steps > 1 && 2*grids*(steps*ATLAS_SIDE+1)*(steps*ATLAS_SIDE+1)+cost*stamps > 7000 {
+        steps -= 1
+    }
+    p = 2
+    let start = ART_START
+    while p < limit {
+        let op = out[p].to_i32()
+        if op == ART_GRID || op == ART_STAMP {
+            let count: u64 = if op == ART_STAMP { 1 } else { std.num.min(steps,out[p+1].to_u64()) }
+            start = map_art(mut out,src,p,start,count)
+        }
+        p += 9
+    }
+}
+
+test "each atlas row and column has exactly one visible tile" {
+    for i in 0..ATLAS_SIDE {
+        assert tile_coord(0,i,10) == 0
+        assert tile_coord(40,i,10) == 10
+        for j in 0..40 {
+            let visible = tile_coord(j,i,10) != tile_coord(j+1,i,10)
+            assert visible == (j/10 == i)
+        }
+    }
+}

@@ -1,0 +1,306 @@
+namespace goccia_audio
+
+fn bin(mut out: [f32], amount: f32, pixelated: bool) {
+    let scale = 0.64+0.36*amount+0.12*std.f32.sin(amount*std.f32.PI)
+    let y = amount*2.0
+    let rgb = if pixelated { 0xff8290 } else { 0xffe9eb }
+    let a = -0.28*amount
+    let c = std.f32.cos(a)
+    let s = std.f32.sin(a)
+    let left = -9.0*scale
+    let top = y-6.0*scale
+    if pixelated {
+        for i in 0..5 {
+            let x = (i.to_f32()-2.0)*3.0*scale
+            dot(mut out,x,y+9.0*scale,1.22*scale,rgb,amount)
+            if i%2 == 0 {
+                for j in 0..4 {
+                    dot(mut out,x,y+(j.to_f32()-1.0)*3.0*scale,1.22*scale,rgb,amount)
+                }
+            }
+        }
+        for i in 0..7 {
+            let dx = i.to_f32()*3.0*scale
+            dot(mut out,left+c*dx,top+s*dx,1.22*scale,rgb,amount)
+            if i >= 2 && i <= 4 {
+                dot(mut out,left+c*dx+3.0*s*scale,top+s*dx-3.0*c*scale,1.22*scale,rgb,amount)
+            }
+        }
+    } else {
+        for i in 0..2 {
+            let side = (i.to_f32()*2.0-1.0)*scale
+            line(mut out,7.0*side,y-4.0*scale,5.5*side,y+9.0*scale,1.9*scale,rgb,amount)
+            line(mut out,2.0*side,y-scale,2.0*side,y+5.0*scale,1.9*scale,rgb,amount)
+        }
+        line(mut out,-5.5*scale,y+9.0*scale,5.5*scale,y+9.0*scale,1.9*scale,rgb,amount)
+        line(mut out,left,top,left+18.0*scale*c,top+18.0*scale*s,1.9*scale,rgb,amount)
+        line(mut out,left+6.0*scale*c,top+6.0*scale*s-3.0*scale,
+            left+12.0*scale*c,top+12.0*scale*s-3.0*scale,1.9*scale,rgb,amount)
+    }
+}
+
+fn controls(mut out: [f32], travel: f32, show: f32, f: Frame) {
+    if f.cancel > 0.0 {
+        dot(mut out,0.0,0.0,21.0,0x640d22,f.cancel*0.94)
+        emit(mut out,5,0.0,0.0,21.0,0.0,1.3,RED,f.cancel,0.0)
+        bin(mut out,f.cancel,false)
+    }
+    let opacity = show*(1.0-f.decode)*(1.0-f.cancel)*(1.0-f.held)
+    if opacity <= 0.001 { return }
+    let radius = 18.0*show
+    let shade = blend(0x04050a,f.color,0.08)
+    dot(mut out,-travel,0.0,radius,shade,opacity*0.88)
+    emit(mut out,5,-travel,0.0,radius,0.0,1.0,WHITE,opacity*0.35,0.0)
+    dot(mut out,travel,0.0,radius,blend(f.color,WHITE,0.67),opacity)
+    line(mut out,-travel-5.0,-5.0,-travel+5.0,5.0,2.2,WHITE,opacity)
+    line(mut out,-travel+5.0,-5.0,-travel-5.0,5.0,2.2,WHITE,opacity)
+    checkmark(mut out,travel,0.0,shade,opacity)
+}
+
+// Distance from the source corresponds to the age of a microphone sample.
+fn echo_at(samples: [f32], distance: f32) -> f32 {
+    let pos = (1.0-unit(distance))*26.0
+    let i = pos.to_u64()
+    mix(samples[i],samples[std.num.min(i+1,26)],pos-i.to_f32())
+}
+
+fn mercury(mut out: [f32], span: f32, f: Frame, samples: [f32], alpha: f32) {
+    for i in 0..15 {
+        let u = (i.to_f32()-7.0)/7.0
+        let d = std.f32.abs(u)
+        let phase = d*8.0-7.0*f.time
+        let level = mix(echo_at(samples,d*0.7),0.52+0.46*std.f32.cos(phase),f.decode)
+        let r = (2.1+3.0*level+1.25*(1.0-d))*(1.0-0.18*d)
+        let y = std.f32.sin(phase)*(1.7+6.6*level)*u
+        let x = u*span
+        let color = blend(f.color,WHITE,0.16+0.52*level)
+        glow(mut out,x,y,r*2.3,r*2.3,f.color,alpha*0.48)
+        emit(mut out,7,x,y,r,0.0,0.0,color,alpha,0.0)
+    }
+}
+
+fn ripples(mut out: [f32], span: f32, f: Frame, samples: [f32], alpha: f32) {
+    let voice = mix(f.voice,0.42,f.decode)
+    let r = 3.8+4.8*voice
+    glow(mut out,0.0,0.0,span,20.0,f.color,alpha*0.46)
+    for i in 0..6 {
+        let phase = i.to_f32()+f.time*5.0
+        let d = phase/6.0-std.f32.floor(phase/6.0)
+        let power = mix(echo_at(samples,d*0.9),0.68,f.decode)
+        let weight = std.f32.sin(d*std.f32.PI)
+        let rx = r+(span-r)*d
+        let ry = 4.0+d*8.0+weight*(3.0+8.0*power)
+        orbit(mut out,0.0,0.0,rx,ry,0.0,0.85+1.1*power,blend(f.color,WHITE,0.62),
+              weight*alpha*(0.39+0.61*power))
+    }
+    glow(mut out,0.0,0.0,r*2.6,r*2.6,0xff8084,alpha)
+    emit(mut out,7,0.0,0.0,r,0.0,0.0,0xff5264,alpha,0.0)
+}
+
+// Reserve the tail after the atlas grids for a mixed-in prism.
+fn prism(mut out: [f32], span: f32, f: Frame, samples: [f32], alpha: f32, art: f32) {
+    let base: u64 = 10600
+    for i in 0..7 {
+        let offset = i.to_f32()/6.0
+        let start = base+i*130
+        for j in 0..65 {
+            let u = j.to_f32()/32.0-1.0
+            let a = echo_at(samples,std.f32.abs(u)*0.63)
+            let power = mix(0.55*a+0.45*f.voice,0.62,f.decode)
+            let phase = u*5.4-f.time*3.0-f.decode*0.8+offset*3.9
+            let y = (1.0-u*u)*(5.0+power*13.0)*std.f32.sin(phase)
+            point_at(mut out,start+2*j,u*span,y)
+        }
+        let rgb = blend(0x68faff,0xdd88ff,offset)
+        emit(mut out,21,start.to_f32(),130.0,0.0,0.0,1.24,blend(rgb,f.color,0.32),alpha*0.9,0.0)
+    }
+}
+
+fn helix(mut out: [f32], span: f32, f: Frame, samples: [f32], alpha: f32) {
+    for i in 0..19 {
+        let u = i.to_f32()/9.0-1.0
+        let angle = u*5.2-f.time*5.0
+        let x = u*span
+        let depth = std.f32.cos(angle)
+        let wave = echo_at(samples,std.f32.abs(u))
+        let y = std.f32.sin(angle)*(7.0+wave*8.0)
+        line(mut out,x,-y,x,y,0.9,f.color,alpha*0.52)
+        emit(mut out,7,x,y,2.4+depth,0.0,0.0,blend(f.color,WHITE,0.6),alpha,0.0)
+        emit(mut out,7,x,-y,2.4-depth,0.0,0.0,f.color,alpha,0.0)
+    }
+}
+
+fn magnet(mut out: [f32], span: f32, f: Frame, alpha: f32) {
+    for i in 0..18 {
+        let a = f.time*2.0+i.to_f32()*2.4
+        let u = std.f32.sin(a)
+        let v = std.f32.cos(a)
+        let depth = 0.5+0.5*std.f32.sin(3.0*a)
+        let x = u*(span-6.0)*(1.0-0.44*f.voice*depth)
+        let y = v*(4.0+depth*13.0)
+        emit(mut out,7,x,y,1.6+depth*3.0,0.0,0.0,blend(f.color,WHITE,depth*0.7),alpha,0.0)
+    }
+    let r = 9.0+7.0*f.voice
+    glow(mut out,0.0,0.0,r*2.5,r*1.7,f.color,alpha*0.8)
+    orbit(mut out,0.0,0.0,r,r*0.55,180.0*std.f32.sin(f.time),1.6,WHITE,alpha)
+}
+
+fn aurora(mut out: [f32], span: f32, f: Frame, alpha: f32) {
+    for i in 0..10 {
+        let u = i.to_f32()/9.0
+        let x = (u*2.0-1.0)*span*0.84
+        let y = (6.0+f.voice*5.0)*std.f32.sin(u*7.0-3.0*f.time)
+        let color = blend(0x56fadd,0xbf78ff,u)
+        glow(mut out,x,y,span*0.34,13.0+6.0*f.voice,blend(color,f.color,0.27),alpha*0.76)
+        dot(mut out,x,y,1.5,WHITE,alpha*0.86)
+    }
+}
+
+fn bubbles(mut out: [f32], span: f32, f: Frame, alpha: f32) {
+    for i in 0..13 {
+        let u = i.to_f32()
+        let t = f.elapsed*(0.39+0.07*std.f32.cos(3.0*u))+u*0.618
+        let q = t-std.f32.floor(t)
+        let x = (u-6.0)*span*0.15+4.0*std.f32.sin(3.0*f.time+u)
+        let r = 3.0+(3.0+5.0*f.voice)*sq(std.f32.cos(5.0*u))
+        let a = std.f32.sin(q*std.f32.PI)*alpha
+        let y = (0.5-q)*34.0
+        glow(mut out,x,y,r*1.8,r*1.8,f.color,a*0.68)
+        emit(mut out,5,x,y,r,0.0,1.0,blend(f.color,WHITE,0.6),a,0.0)
+        dot(mut out,x-r*0.35,y-r*0.38,1.1,WHITE,a)
+    }
+}
+
+fn signal(mut out: [f32], travel: f32, f: Frame, samples: [f32], art: f32) {
+    let develop = smooth((f.open-0.43)/0.5)
+    let shade = blend(0x04050b,f.color,0.08)
+    let span = std.num.max(1.0,travel-36.0+f.held*32.0)
+    if f.effect != 6 {
+        let opacity: f32 = if art == 0.0 { 0.94 } else { 0.45 }
+        for i in 0..3 {
+            let x = (i.to_f32()-1.0)*span*0.62
+            glow(mut out,x,0.0,span*0.73,f.cap*0.92,shade,opacity*develop)
+        }
+    }
+    let show = smooth((f.open-0.46)/0.53)
+    if show <= 0.0 { return }
+    let alpha = show*(1.0-f.cancel)
+    if f.effect < 3 {
+        if f.effect == 0 { rainfall(mut out,span,f,alpha*(1.0-f.decode)) }
+        if f.effect == 2 { satellites(mut out,span,f,alpha*(1.0-f.decode)) }
+        let amount = if f.effect == 1 { alpha } else { alpha*f.decode }
+        if amount > 0.001 { ripples(mut out,span,f,samples,amount) }
+    }
+    else if f.effect == 4 { prism(mut out,span,f,samples,alpha,art) }
+    else if f.effect == 3 { mercury(mut out,span,f,samples,alpha) }
+    else if f.effect == 7 { magnet(mut out,span,f,alpha) }
+    else if f.effect == 8 { helix(mut out,span,f,samples,alpha) }
+    else if f.effect == 9 { aurora(mut out,span,f,alpha) }
+    else if f.effect == 10 { bubbles(mut out,span,f,alpha) }
+    controls(mut out,travel,show,f)
+}
+
+fn pixel_controls(mut out: [f32], f: Frame, open: f32, x: f32, on: i32) {
+    if f.cancel > 0.0 { bin(mut out,f.cancel,true) }
+    let show = unit((open-0.65)/0.35)*(1.0-f.decode)*(1.0-f.cancel)*(1.0-f.held)
+    if show <= 0.0 { return }
+    for i in 0..7 {
+        let u = i.to_f32()-3.0
+        dot(mut out,-x+u*2.5,u*2.5,1.08,WHITE,show)
+        dot(mut out,-x+u*2.5,-u*2.5,1.08,WHITE,show)
+        dot(mut out,x+u*2.6,(2.0-std.f32.abs(u+1.0))*2.6,1.18,on,show)
+    }
+}
+
+// A pair of travelling light fronts on a fixed LED grid.
+fn lights(mut dots: [f32], f: Frame, progress: f32, dx: f32, samples: [f32]) {
+    for col in 0..43 {
+        let x = col.to_f32()-21.0
+        let d = std.f32.abs(x)
+        let power = mix(echo_at(samples,d/23.0),0.7,f.decode)
+        let clear = 1.0-f.cancel*(1.0-smooth((d-3.0)/2.0))
+        for row in 0..7 {
+            let y = row.to_f32()-3.0
+            let r = std.f32.sqrt(x*x+y*y*6.0)
+            let front = sq(0.5+0.5*std.f32.cos(r*0.78-4.0*f.time))
+            let spark = bell(x*0.75)*bell(y*0.37)+bell(y*1.6)*bell(x*0.24)
+            let idle = unit(spark+front*(0.87-0.03*d))
+            let live = unit(spark+front*(0.24+power)*smooth(1.7+3.1*power-std.f32.abs(y)))
+            let light = clear*mix(idle,live,progress)
+            if f.effect == 11 {
+                let center = 17.0*std.f32.sin(2.0*f.time)
+                let a = bell((x-center)*0.27)*bell((y-1.6*std.f32.cos(3.0*f.time))*0.72)
+                let b = bell((x+center)*0.27)*bell((y+1.6*std.f32.cos(3.0*f.time))*0.72)
+                light = clear*unit(a+b+front*power*0.58)
+            } else if f.effect == 12 {
+                let beat = 0.5+0.5*std.f32.sin(x*11.4+y*4.2+3.0*f.time+std.f32.sin(f.time+x))
+                light = clear*unit(beat*beat*beat*(0.52+power)+0.4*spark)
+            }
+            let k = (col*7+row)*3
+            dots[k] = light
+            dots[k+1] = (0.65+0.44*light)*clear
+            dots[k+2] = x*dx
+        }
+    }
+}
+
+fn matrix(mut out: [f32], f: Frame, progress: f32, edge: f32, samples: [f32]) {
+    let resting = if f.mini { 55.0*f.size/60.0 } else {
+        std.num.min(154.0,f.width*0.405)*f.size/std.num.max(1.0,std.num.min(f.height*0.81,f.width*0.66))
+    }
+    let w = mix(resting,edge,progress)
+    let h = mix(resting*0.235,28.0,progress)-2.0*std.f32.sin(progress*std.f32.PI)
+    let rim: f32 = if f.mini { 0.85 } else { 1.3 }
+    let border_color = blend(0x252730,f.color,0.36+f.cancel*0.48)
+    box(mut out,-w,-h,w*2.0,h*2.0,h,border_color,1.0)
+    box(mut out,-w+rim,-h+rim,(w-rim)*2.0,(h-rim)*2.0,h,0x08090e,1.0)
+    glow(mut out,0.0,0.0,w*0.88,h,f.color,0.16)
+    let span = w-mix(resting*0.105,49.0-27.0*f.held,progress)
+    let dx = span/21.0
+    let dy = std.num.min(h/4.9,dx*1.07)
+    let radius = std.num.min(dx,dy)*0.32
+    let on = blend(f.color,WHITE,0.34-0.24*f.cancel)
+    let dots: [f32; 903] = [0.0; 903]
+    lights(mut dots,f,progress,dx,samples)
+    let opacity: f32 = if f.effect == 5 || f.effect >= 11 { 1.0 } else { 1.0-progress }
+    dot_batches(mut out,dots,DotGrid { pitch:dy,radius,opacity,color:on })
+}
+
+fn draw_surface(mut s: [f32], mut out: [f32]) -> i32 {
+    begin(mut out,0.0)
+    frame_clock(mut s)
+    s[LEVEL] = unit(s[LEVEL]*setting(s,VOICE_GAIN,1.0))
+    transition(mut s)
+    let f = frame(s)
+    transform(mut out,s,f,f.open)
+    let r = art_radius(s)
+    let art = s[ART].to_i32()
+    if !f.mini && setting(s,BACKDROP,1.0) == 1.0 {
+        let spread = std.num.min(f.height*0.5,r*1.72)
+        glow(mut out,0.0,0.0,spread,spread,f.color,0.16+0.09*f.voice)
+    }
+    let samples: [f32; 27] = [0.0; 27]
+    let params: [f32; 1] = [unit(s[SAMPLE_AGE]/48.0)]
+    let _ = interpolate(params,s[64..91],mut samples)
+    if s[CUSTOM] == 0.0 {
+        if art == 0 { metal_art(mut out,f,r,samples) }
+        else if art == 1 { pixel_art(mut out,f,r,samples) }
+        else if art == 2 { glass_art(mut out,f,r,samples) }
+        else { ruby_art(mut out,f,r,samples) }
+    }
+    finish_art(mut out)
+    // Declarative layers sit below the fixed accept/cancel affordances.
+    emit(mut out,24,0.0,0.0,1.0,1.0,0.0,0,1.0,0.0)
+    if f.open > 0.43 {
+        let family = effect_family(f.effect)
+        let builtin = (art == 0 && family == 1) || (art == 1 && family == 3)
+            || (art == 2 && family == 2) || (art == 3 && family == 0)
+        // The editor also permits mixing an effect with a different material.
+        if family >= 0 && (!builtin || s[CUSTOM] == 1.0) {
+            signal(mut out,f.travel,f,samples,s[ART])
+        } else {
+            controls(mut out,f.travel,smooth((f.open-0.46)/0.53),f)
+        }
+    }
+    out[0].to_i32()
+}

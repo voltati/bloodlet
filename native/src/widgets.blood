@@ -1,0 +1,152 @@
+namespace goccia_audio
+
+// Keep Canvas primitives contiguous. Android view descriptors and UTF-8
+// payloads are stored after the original stream, outside the compaction area.
+const DEVICE_SCALE: u64 = 31
+const FONT_SCALE: u64 = 32
+const FIRST_WIDGET: u64 = 33
+const HAS_SEARCH: u64 = 34
+const WIDGET_SIZE: u64 = 16
+const LABEL: i32 = 11
+const TARGET: i32 = 12
+const DROP: i32 = 13
+const SEARCH_BOX: i32 = 14
+const APP_ICON: i32 = 15
+const PARAGRAPH: i32 = 16
+
+fn tracking(size: f32, scale: f32) -> f32 {
+    let standard: f32 = if size >= 24.0 { -0.044 }
+        else if size >= 16.0 { -0.019 }
+        else { 0.0 }
+    // At large system sizes preserve the font's natural spacing.
+    standard*(1.0-smooth((scale-1.0)/0.38))
+}
+
+fn max_lines(op: i32, id: i32, height: f32) -> f32 {
+    if height == 0.0 { return -1.0 }
+    if op != LABEL { return 0.0 }
+    if id >= 100 && id < 150 { return 2.0 }
+    if id >= 200 { return 2.0 }
+    1.0
+}
+
+fn text_gravity(style: i32) -> f32 {
+    // CENTER_VERTICAL combined with LEFT, CENTER_HORIZONTAL or RIGHT.
+    match style%10 {
+        1 => 17.0,
+        2 => 21.0,
+        _ => 19.0
+    }
+}
+
+fn is_heading(s: [f32], op: i32, size: f32, style: i32, top: f32) -> bool {
+    if op != LABEL || style < 700 || size < 20.0 { return false }
+    if s[PAGE] == HOME { return style >= 800 }
+    top < 60.0
+}
+
+fn min_text_size(size: f32, width: f32, lines: f32) -> f32 {
+    if lines < 1.0 { return 0.0 }
+    if lines == 2.0 && width > 200.0 { return 13.0 }
+    if size >= 22.0 && width > 180.0 { return 14.0 }
+    11.0
+}
+
+fn widget_bounds(mut out: [f32], src: u64, dest: u64, density: f32) {
+    let left = out[src+1]
+    let top = out[src+2]
+    let w = out[src+3]
+    let h = out[src+4]
+    // Round edges, not dimensions. Adjacent targets share a boundary.
+    let x = std.f32.round(left*density)
+    let y = std.f32.round(top*density)
+    let right = std.f32.round((left+w)*density)
+    let bottom = std.f32.round((top+h)*density)
+    out[dest+1] = x
+    out[dest+2] = y
+    out[dest+3] = std.num.max(1.0,right-x)
+    out[dest+4] = if h == 0.0 { -2.0 } else { std.num.max(1.0,bottom-y) }
+}
+
+fn widget_style(s: [f32], mut out: [f32], src: u64, dest: u64) {
+    let op = out[src].to_i32()
+    let size = out[src+5]
+    let style = out[src+7].to_i32()
+    let text = out[src+8].to_i32()
+    let lines = max_lines(op,-text,out[src+4])
+    let scale = std.num.max(1.0,s[FONT_SCALE])
+    out[dest] = op.to_f32()
+    out[dest+5] = size
+    out[dest+6] = out[src+6]
+    out[dest+7] = style.to_f32()
+    out[dest+8] = text.to_f32()
+    out[dest+10] = (style/10*10).to_f32()
+    out[dest+11] = text_gravity(style)
+    out[dest+12] = tracking(size,scale)
+    out[dest+13] = lines
+    out[dest+14] = min_text_size(size,out[src+3],lines)
+    let heading = is_heading(s,op,size,style,out[src+2])
+    out[dest+15] = if heading { 1.0 } else { 0.0 }
+    if op == TARGET && text == 0 && size >= 200.0 {
+        out[dest+8] = -size
+    }
+}
+
+fn arrange_widgets(mut s: [f32], mut out: [f32]) -> i32 {
+    let limit = out[0].to_u64()
+    let dest = limit
+    let src: u64 = 2
+    let shape: u64 = 2
+    let density = if s[DEVICE_SCALE] > 0.0 { s[DEVICE_SCALE] } else { 1.0 }
+    s[FIRST_WIDGET] = limit.to_f32()
+    s[HAS_SEARCH] = 0.0
+    out[1] = std.f32.ceil(out[1]*density)
+    while src < limit {
+        let op = out[src].to_i32()
+        if op >= LABEL && op <= PARAGRAPH {
+            if dest+WIDGET_SIZE > out.len() { return -1 }
+            if op == SEARCH_BOX { s[HAS_SEARCH] = 1.0 }
+            widget_bounds(mut out,src,dest,density)
+            widget_style(s,mut out,src,dest)
+            let count = std.num.max(0.0,out[src+8]).to_u64()
+            src += 9+count
+            let payload = dest+WIDGET_SIZE
+            if payload+count > out.len() { return -1 }
+            for j in 0..count { out[payload+j] = out[src-count+j] }
+            out[dest+9] = (payload+count).to_f32()
+            dest = payload+count
+        } else {
+            if shape != src {
+                for j in 0..9 { out[shape+j] = out[src+j] }
+            }
+            shape += 9
+            src += 9
+        }
+    }
+    out[0] = shape.to_f32()
+    s[LAST_WIDGET] = dest.to_f32()
+    dest.to_i32()
+}
+
+fn chrome_matrix(rgb: i32, mut matrix: [f32]) {
+    // Untinted atlas tiles keep their original, full RGB spectrum.
+    if rgb == 0 {
+        for i in 0..20 { matrix[i] = if i%6 == 0 { 1.0 } else { 0.0 } }
+        return
+    }
+    // Map the blue channel of the chrome texture to the finish while
+    // keeping neutral highlights and alpha unchanged.
+    let divisor: i32 = 65536
+    for row in 0..3 {
+        let channel = (rgb/divisor)%256
+        let gain = (channel.to_f32()-117.0)/103.0
+        matrix[row*5] = 0.86-gain
+        matrix[row*5+1] = 0.14
+        matrix[row*5+2] = gain
+        matrix[row*5+3] = 0.0
+        matrix[row*5+4] = 0.0
+        divisor /= 256
+    }
+    for i in 15..20 { matrix[i] = 0.0 }
+    matrix[18] = 1.0
+}

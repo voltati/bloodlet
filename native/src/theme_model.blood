@@ -1,0 +1,137 @@
+namespace goccia_audio
+
+// Indexed, double-sided triangle meshes. Local units are dp, +z is toward
+// the viewer. Even the individual vertex components can be motion tracks.
+fn compile_model(t: Vec<ThemeField>, obj: u64, rgb: f32, copies: u64,
+                 mut cost: ThemeCost, mut code: Vec<f32>) fails { std.Malformed } {
+    theme_keys(t,obj,"vertices faces rotateX rotateY camera lightX lightY lightZ ambient gloss")?
+    let vertices = prop(t,obj,"vertices")
+    let faces = prop(t,obj,"faces")
+    let n = theme_list(t,vertices,3,256)?
+    let m = theme_list(t,faces,1,384)?
+    cost.work += copies*m*10
+    theme_check(cost.work <= 6000,t[obj].start_byte)?
+    code.push(n.to_f32())
+    code.push(m.to_f32())
+    let names = "rotateX rotateY camera lightX lightY lightZ ambient gloss".split(" ")
+    let defaults: [f32; 8] = [0.0,0.0,0.0,-0.45,-0.72,0.65,0.25,0.52]
+    for j in 0..8 {
+        compile_track(t,prop(t,obj,names[j]),defaults[j],0,copies,mut cost,mut code)?
+    }
+    let k = vertices+1
+    for i in 0..n {
+        let _ = theme_list(t,k,3,3)?
+        let p = k+1
+        for j in 0..3 {
+            compile_track(t,p,0.0,0,copies,mut cost,mut code)?
+            p = t[p].end
+        }
+        k = t[k].end
+    }
+    k = faces+1
+    for i in 0..m {
+        let size = theme_list(t,k,3,4)?
+        for j in 1..=3 {
+            let v = theme_num(t,k+j,0.0,(n-1).to_f32())?
+            theme_check(v == std.f32.floor(v) && (j == 1 || v != t[k+1].value)
+                && (j != 3 || v != t[k+2].value),t[k].start_byte)?
+            code.push(3.0*v)
+        }
+        let color = if size == 4 { theme_rgb(t,k+4,rgb,false)? } else { rgb }
+        code.push(color)
+        k = t[k].end
+    }
+}
+
+fn face_color(points: [f32], a: u64, b: u64, c: u64, light: Ray, rgb: i32,
+              ambient: f32, gloss: f32) -> i32 {
+    let ux = points[b]-points[a]
+    let uy = points[b+1]-points[a+1]
+    let uz = points[b+2]-points[a+2]
+    let vx = points[c]-points[a]
+    let vy = points[c+1]-points[a+1]
+    let vz = points[c+2]-points[a+2]
+    let x = uy*vz-uz*vy
+    let y = uz*vx-ux*vz
+    let z = ux*vy-uy*vx
+    if x*x+y*y+z*z < 0.0000001 { return rgb }
+    let n = if z < 0.0 { normalize_ray(-x,-y,-z) } else { normalize_ray(x,y,z) }
+    let diffuse = unit(light.x*n.x+light.y*n.y+light.z*n.z)
+    let r = reflected(n)
+    let spot = unit(light.x*r.x+light.y*r.y+light.z*r.z)
+    let highlight = sq(sq(sq(sq(spot))))+0.28*sq(sq(1.0-n.z))
+    let base = blend(0,rgb,ambient+(1.0-ambient)*diffuse)
+    blend(base,WHITE,gloss*highlight)
+}
+
+fn project_model(code: [f32], mut cursor: MotionCursor, ctx: LayerContext,
+                 mut out: [f32], start: u64) -> u64 {
+    let n = code[cursor.pos].to_u64()
+    let m = code[cursor.pos+1].to_u64()
+    cursor.pos += 2
+    if n > 256 || m > 384 || start+1+7*m > out.len() { return 0 }
+    let params: [f32; 8] = [0.0; 8]
+    for i in 0..8 { params[i] = sample_track(code,mut cursor,out,ctx,0) }
+    let ax = params[0]*std.f32.PI/180.0
+    let ay = params[1]*std.f32.PI/180.0
+    let sx = std.f32.sin(ax)
+    let cx = std.f32.cos(ax)
+    let sy = std.f32.sin(ay)
+    let cy = std.f32.cos(ay)
+    let camera = params[2]
+    let light = if sq(params[3])+sq(params[4])+sq(params[5]) < 0.00001 {
+        Ray { x:0.0,y:0.0,z:1.0 }
+    } else { normalize_ray(params[3],params[4],params[5]) }
+    let points: [f32; 768] = [0.0; 768]
+    for i in 0..n {
+        let x = sample_track(code,mut cursor,out,ctx,0)
+        let y = sample_track(code,mut cursor,out,ctx,0)
+        let z = sample_track(code,mut cursor,out,ctx,0)
+        let depth = y*sx+z*cx
+        points[3*i] = x*cy+depth*sy
+        points[3*i+1] = y*cx-z*sx
+        points[3*i+2] = depth*cy-x*sy
+    }
+    // Stable back-to-front sort; no heap allocation in the recording loop.
+    let order: [u64; 384] = [0; 384]
+    let depths: [f32; 384] = [0.0; 384]
+    for i in 0..m {
+        let p = cursor.pos+4*i
+        let z = points[code[p].to_u64()+2]+points[code[p+1].to_u64()+2]+points[code[p+2].to_u64()+2]
+        let j = i
+        while j > 0 && depths[j-1] > z {
+            depths[j] = depths[j-1]
+            order[j] = order[j-1]
+            j -= 1
+        }
+        depths[j] = z
+        order[j] = p
+    }
+    out[start] = m.to_f32()
+    let w = start+1
+    for i in 0..m {
+        let p = order[i]
+        let color = face_color(points,code[p].to_u64(),code[p+1].to_u64(),code[p+2].to_u64(),
+                               light,code[p+3].to_i32(),unit(params[6]),unit(params[7]))
+        out[w] = color.to_f32()
+        w += 1
+        for j in 0..3 {
+            let v = code[p+j].to_u64()
+            let k = if camera <= 0.0 { 1.0 } else { camera/std.num.max(camera*0.25,camera-points[v+2]) }
+            out[w] = points[v]*k
+            out[w+1] = points[v+1]*k
+            w += 2
+        }
+    }
+    w
+}
+
+test "3D mesh uses voice, perspective, depth and face colors" {
+    let t = theme_table(r##"{"material":"custom","effect":"none","layers":[{"shape":"mesh","model":{"camera":100,"gloss":0,"ambient":1,"vertices":[[0,0,0],[10,0,0],[0,10,0],[{"source":"voice","values":[5,15]},4,50]],"faces":[[0,1,3,"#ff0000"],[0,1,2,"#0000ff"]]}}]}"##)?
+    let code = compile_skin(t,0)?
+    let b: [f32; 180] = [0.0; 180]
+    b[VOICE] = 1.0
+    assert render_theme(code,mut b) == 154
+    assert b[139] == 2.0 && b[140] == 255.0 && b[147] == 16711680.0
+    assert b[152] == 30.0 && b[153] == 8.0
+}

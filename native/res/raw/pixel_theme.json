@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "name": "Pixel",
+  "home": {"material":"pixel", "effect":"matrix", "accent":"#4cebc7", "openMs":345, "closeMs":305},
+  "floating": {"material":"pixel", "effect":"matrix", "accent":"#4cebc7", "openMs":345, "closeMs":305}
+}

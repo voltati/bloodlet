@@ -1,0 +1,266 @@
+namespace goccia_audio
+
+// State shared with Android. Only the main looper can dispatch UI events.
+// Audio workers, the editor and each surface use independent buffers.
+const PAGE: u64 = 0
+const STYLE: u64 = 1
+const COLOR: u64 = 2
+const MODEL: u64 = 3
+const HOLD: u64 = 4
+const DIRECT: u64 = 5
+const FOLLOW: u64 = 6
+const HISTORY: u64 = 7
+const AUTOMATIC: u64 = 8
+const MODE: u64 = 9
+const PHASE: u64 = 10
+const SECONDS: u64 = 11
+const CONNECTED: u64 = 12
+const NOTES: u64 = 13
+const SAVED: u64 = 14
+const SELECTED: u64 = 15
+const WIDTH: u64 = 16
+const HEIGHT: u64 = 17
+const ARG: u64 = 18
+const APPS: u64 = 19
+const VISIBLE: u64 = 20
+const FLOATING: u64 = 21
+const CANCEL: u64 = 22
+const MIC: u64 = 23
+const PENDING: u64 = 24
+const EDITING: u64 = 25
+const LOADING: u64 = 26
+const NOTE_INDEX: u64 = 27
+const ARCHIVE_ERROR: u64 = 38
+const CLEAR_SOURCE: u64 = 39
+const RUBY_EFFECT: u64 = 40
+const THEME_COUNT: u64 = 41
+const THEME_INDEX: u64 = 42
+const THEME_ACCENT: u64 = 43
+const FLOAT_ART: u64 = 44
+const FLOAT_SIZE: u64 = 45
+const CHOOSE_SIZE: i32 = 69
+
+const HOME: f32 = 0.0
+const SETTINGS: f32 = 1.0
+const MODELS: f32 = 2.0
+const GUIDE: f32 = 3.0
+const JOURNAL: f32 = 4.0
+const RESULT: f32 = 5.0
+const FILTER: f32 = 6.0
+const CLEAR: f32 = 7.0
+const CREDITS: f32 = 8.0
+
+const IDLE: f32 = 0.0
+const LISTENING: f32 = 1.0
+const DECODING: f32 = 2.0
+
+// Positive actions come from the scene or an Android input event.
+// Effects ask the host to perform I/O after the state change.
+const REFRESH: i32 = 0
+const EXIT: i32 = 1
+const SAVE: i32 = 2
+const ASK_MIC: i32 = 3
+const RECORD: i32 = 4
+const TRANSCRIBE: i32 = 5
+const DISCARD: i32 = 6
+const OPEN_ACCESSIBILITY: i32 = 7
+const START_OVERLAY: i32 = 8
+const STOP_OVERLAY: i32 = 9
+const OPEN_NOTE: i32 = 10
+const COPY: i32 = 11
+const DELETE: i32 = 12
+const ERASE: i32 = 13
+const LOAD_APPS: i32 = 14
+const TOGGLE_APP: i32 = 15
+const SHOW_HINT: i32 = 16
+const SHOW_DENIED: i32 = 17
+const SHOW_EMPTY: i32 = 18
+const DELIVER: i32 = 19
+const FAILED: i32 = 20
+const OPEN_PERMISSIONS: i32 = 21
+const IGNORE: i32 = 22
+const REFILTER: i32 = 24
+
+fn activate(mut s: [f32], floating: bool) -> i32 {
+    if s[PHASE] != IDLE { return IGNORE }
+    if floating && s[AUTOMATIC] == 1.0 && s[CONNECTED] == 1.0 {
+        s[AUTOMATIC] = 0.0
+        return STOP_OVERLAY
+    }
+    if s[MIC] == 0.0 {
+        s[PENDING] = if floating { 2.0 } else { 1.0 }
+        return ASK_MIC
+    }
+    if floating {
+        s[AUTOMATIC] = 1.0
+        if s[CONNECTED] == 0.0 { return OPEN_ACCESSIBILITY }
+        return START_OVERLAY
+    }
+    s[PAGE] = HOME
+    s[PHASE] = LISTENING
+    s[SECONDS] = 0.0
+    s[CANCEL] = 0.0
+    s[FLOATING] = 1.0 - s[VISIBLE]
+    RECORD
+}
+
+fn complete(mut s: [f32], event: i32) -> i32 {
+    let floating = s[FLOATING] == 1.0
+    s[29] = delivery(s,s[28] == 1.0).to_f32()
+    s[PHASE] = IDLE
+    s[FLOATING] = 0.0
+    s[CANCEL] = 0.0
+    if event == 55 { return FAILED }
+    if event == 56 { return SHOW_EMPTY }
+    if event == 57 { return REFRESH }
+    if !floating { s[PAGE] = RESULT }
+    DELIVER
+}
+
+fn dispatch(mut s: [f32], event: i32) -> i32 {
+    if event >= PICK_MODEL && event <= REMOVE_MODEL { return model_event(mut s,event) }
+    if s.len() > IMPORTING && s[IMPORTING] == 1.0 {
+        if event == 28 || event == 29 || event == 50 || event == 53 { return IGNORE }
+    }
+    if event == 50 { return activate(mut s, false) }
+    if event == 51 || event == 52 {
+        if event == 52 && s[PHASE] == DECODING && s[FLOATING] == 1.0 { return DISCARD }
+        if s[PHASE] != LISTENING { return IGNORE }
+        s[PHASE] = DECODING
+        return if event == 51 { TRANSCRIBE } else { DISCARD }
+    }
+    if event == 53 {
+        let floating = s[PENDING] == 2.0
+        s[PENDING] = 0.0
+        if s[MIC] == 0.0 { return SHOW_DENIED }
+        if !floating && s[HOLD] == 1.0 { return SHOW_HINT }
+        return activate(mut s, floating)
+    }
+    if event >= 54 && event <= 57 { return complete(mut s, event) }
+    if event == 63 {
+        let _ = complete(mut s,55)
+        return 23
+    }
+    if event == 58 { return SHOW_HINT }
+    if event == 59 { return OPEN_PERMISSIONS }
+    if event == 60 {
+        s[AUTOMATIC] = 0.0
+        return STOP_OVERLAY
+    }
+    if event == 61 {
+        if s[PHASE] == LISTENING && s[FLOATING] == 0.0 {
+            s[PHASE] = DECODING
+            return TRANSCRIBE
+        }
+        return IGNORE
+    }
+    if event == 62 {
+        if s[PHASE] == LISTENING { s[PHASE] = DECODING }
+        return REFRESH
+    }
+    if event == 1 {
+        if s[PHASE] == LISTENING {
+            s[PHASE] = DECODING
+            return DISCARD
+        }
+        if s[PHASE] == DECODING { return IGNORE }
+        if s[PAGE] == HOME { return EXIT }
+        s[PAGE] = if s[PAGE] == CLEAR { s[CLEAR_SOURCE] }
+            else if s[PAGE] == CREDITS || s[PAGE] == MODELS || s[PAGE] == FILTER { SETTINGS } else { HOME }
+        return REFRESH
+    }
+    if s[PHASE] != IDLE { return IGNORE }
+    if event >= CHOOSE_SIZE && event < CHOOSE_SIZE+4 && s[PAGE] == SETTINGS {
+        s[FLOAT_SIZE] = (event-CHOOSE_SIZE).to_f32()
+        return SAVE
+    }
+    if event >= 64 && event <= 66 {
+        s[RUBY_EFFECT] = (event-64).to_f32()
+        return SAVE
+    }
+    if event >= 11 && event <= 18 {
+        if event == 13 && s[CONNECTED] == 1.0 { return activate(mut s, true) }
+        if event == 15 { return IGNORE }
+        if event == 17 { s[CLEAR_SOURCE] = s[PAGE] }
+        s[PAGE] = (event - 10).to_f32()
+        if s[PAGE] == FILTER { return LOAD_APPS }
+        return REFRESH
+    }
+    if event == 20 || event == 21 {
+        let count = s[THEME_COUNT].to_i32()
+        if count == 1 { return IGNORE }
+        if count > 1 {
+            let delta = if event == 20 { count-1 } else { 1 }
+            s[THEME_INDEX] = ((s[THEME_INDEX].to_i32()+delta)%count).to_f32()
+            return SAVE
+        }
+        let step: i32 = if event == 20 { 3 } else { 1 }
+        s[STYLE] = ((s[STYLE].to_i32() + step) % 4).to_f32()
+        return SAVE
+    }
+    if event >= 22 && event <= 27 {
+        if s[STYLE] == 3.0 && s[THEME_COUNT] == 0.0 { return IGNORE }
+        s[COLOR] = (event - 22).to_f32()
+        return SAVE
+    }
+    if event == 28 || event == 29 {
+        s[MODEL] = (event - 28).to_f32()
+        s[PAGE] = if s[PAGE] == MODELS { SETTINGS } else { HOME }
+        return SAVE
+    }
+    if event >= 30 && event <= 33 {
+        let field = HOLD + (event - 30).to_u64()
+        s[field] = 1.0 - s[field]
+        return SAVE
+    }
+    if event >= 34 && event <= 36 {
+        s[MODE] = (event - 34).to_f32()
+        return REFILTER
+    }
+    if event == 37 {
+        s[PAGE] = HOME
+        return activate(mut s, true)
+    }
+    if event == 38 && s[PAGE] == CLEAR {
+        s[PAGE] = HOME
+        return ERASE
+    }
+    if event == 39 || event == 40 {
+        if s[PAGE] != RESULT { return IGNORE }
+        if event == 40 && !stored_note(s) { return IGNORE }
+        s[PAGE] = HOME
+        s[ARG] = 2.0
+        return if event == 39 { COPY } else { DELETE }
+    }
+    if event >= 100 && event < 200 && s[PAGE] == JOURNAL {
+        s[ARG] = ((event - 100) % 50).to_f32()
+        if s[ARG] >= s[NOTES] { return IGNORE }
+        if event >= 150 {
+            s[ARG] += 100.0
+            return COPY
+        }
+        s[PAGE] = RESULT
+        s[NOTE_INDEX] = s[ARG]
+        return OPEN_NOTE
+    }
+    if event >= 200 && s[PAGE] == FILTER && s[MODE] != 0.0 {
+        s[ARG] = (event - 200).to_f32()
+        if s[ARG] < s[APPS] { return TOGGLE_APP }
+    }
+    IGNORE
+}
+
+@export("goccia_call")
+pub fn call(op: i32, mut state: [f32], mut buffer: [f32]) -> i32 {
+    invoke(op,mut state,mut buffer)
+}
+
+test "permission after finger release never starts a hold session" {
+    let s: Vec<f32> = []
+    for i in 0..32 { s.push(0.0) }
+    s[HOLD] = 1.0
+    assert dispatch(mut s, 50) == ASK_MIC
+    s[MIC] = 1.0
+    assert dispatch(mut s, 53) == SHOW_HINT
+    assert s[PHASE] == IDLE
+}

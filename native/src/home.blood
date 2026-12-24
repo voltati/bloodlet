@@ -1,0 +1,168 @@
+namespace goccia_audio
+
+@derive(Copy)
+struct Layout {
+    width: f32
+    height: f32
+    left: f32
+    right: f32
+    accent: i32
+}
+
+fn layout(s: [f32]) -> Layout {
+    let w = s[WIDTH]
+    let margin: f32 = if w < 370.0 { 16.0 } else { 22.0 }
+    let pad = std.num.max(margin,(w-500.0)*0.5)
+    let accent = if s[THEME_COUNT] > 0.0 { s[THEME_ACCENT].to_i32() }
+        else if s[STYLE] == 3.0 { 0xff405d } else { tint(s[COLOR].to_i32()) }
+    Layout { width:w,height:s[HEIGHT],left:pad,right:w-pad,accent }
+}
+
+fn header(mut out: [f32], l: Layout, y: f32, active: bool) {
+    logo(mut out,l.left+3.0,y,l.accent)
+    label(mut out,l.left+43.0,y-26.0,l.right-l.left-153.0,52.0,28.0,800,INK,0,"Bloodlet")
+    if active { return }
+    let x = l.right-24.0
+    clock_icon(mut out,x-55.0,y)
+    gear(mut out,x,y)
+    hit(mut out,x-79.0,y-24.0,48.0,48.0,14,-1.0,"Cronologia")
+    hit(mut out,x-24.0,y-24.0,48.0,48.0,11,-1.0,"Impostazioni")
+}
+
+fn home_prompt(s: [f32]) -> str {
+    if s[PHASE] == DECODING { return model_name(s[MODEL].to_i32()) }
+    if s[PHASE] == IDLE {
+        if s[HOLD] == 1.0 { return "Tieni premuto per parlare" }
+        return "Tocca per dettare"
+    }
+    if s[CANCEL] == 1.0 { return "Scorri in basso per continuare" }
+    if s[HOLD] == 1.0 { return "Rilascia per trascrivere · ↑ Annulla" }
+    let total = s[SECONDS].to_i32()
+    let minutes = total/60
+    let tens = total%60/10
+    let ones = total%10
+    "0${minutes}:${tens}${ones}  /  02:00"
+}
+
+fn caption(mut out: [f32], l: Layout, s: [f32], bottom: f32) {
+    let width = l.right-l.left
+    if s[PHASE] == IDLE {
+        label(mut out,l.left,bottom,width,42.0,19.0,650,INK,1,home_prompt(s))
+        return
+    }
+    let title = if s[PHASE] == DECODING { "Trascrizione in corso…" }
+        else if s[CANCEL] == 1.0 { "Rilascia per annullare" } else { "In ascolto" }
+    let bar = std.num.min(width*0.68,208.0)
+    let start = (l.left+l.right-bar)*0.5
+    let rgb = if s[CANCEL] == 1.0 { RED } else { l.accent }
+    box(mut out,start,bottom+3.0,bar,3.0,1.5,EDGE,1.0)
+    box(mut out,start,bottom+3.0,bar*unit(s[SECONDS]/120.0),3.0,1.5,rgb,1.0)
+    label(mut out,l.left,bottom+8.0,width,42.0,24.0,700,INK,1,title)
+    label(mut out,l.left,bottom+49.0,width,26.0,14.0,500,blend(rgb,WHITE,0.38),1,home_prompt(s))
+}
+
+fn separator(mut out: [f32], l: Layout, top: f32) {
+    line(mut out,l.left+62.0,top,l.right-16.0,top,0.8,EDGE,1.0)
+}
+
+fn row(mut out: [f32], l: Layout, top: f32, symbol: i32, title: str, hint: str,
+       action: i32, toggle: f32) {
+    icon(mut out,symbol,l.left+33.0,top+37.0,l.accent)
+    let w = l.right-l.left-110.0
+    label(mut out,l.left+62.0,top+14.0,w,24.0,16.0,600,INK,0,title)
+    label(mut out,l.left+62.0,top+38.0,w,22.0,14.0,500,GRAY,0,hint)
+    hit(mut out,l.left,top,l.right-l.left,74.0,action,toggle,title)
+}
+
+fn mode_summary(s: [f32]) -> str {
+    let n = s[SELECTED].to_i32()
+    if s[MODE] == 1.0 { return "Solo ${n}" }
+    if s[MODE] == 2.0 { return "Escluse: ${n}" }
+    "Tutte"
+}
+
+fn palette(mut out: [f32], l: Layout, s: [f32], top: f32) {
+    let w = l.right-l.left
+    if s[RUBY_EFFECT] >= 3.0 {
+        let stride = w/6.0
+        for i in 0..6 {
+            let x = l.left+stride*(i.to_f32()+0.5)
+            let rgb = tint(i.to_i32())
+            box(mut out,x-15.0,top+9.0,30.0,30.0,9.0,rgb,1.0)
+            let selected: f32 = if l.accent == rgb { 1.0 } else { 0.0 }
+            if selected == 1.0 { checkmark(mut out,x,top+24.0,0x08090e,1.0) }
+            hit(mut out,x-stride*0.5,top,stride,48.0,22+i.to_i32(),selected,finish_name(i.to_i32()))
+        }
+        return
+    }
+    let span = if s[STYLE] == 3.0 { w } else { w-54.0 }
+    if s[STYLE] != 3.0 {
+        let x = l.right-24.0
+        ring(mut out,x,top+24.0,15.0,1.4,l.accent)
+        dot(mut out,x,top+24.0,11.0,l.accent,1.0)
+        hit(mut out,x-24.0,top,48.0,48.0,68,-1.0,"Scegli colore")
+    }
+    let stride = span/3.0
+    box(mut out,l.left,top,span,48.0,16.0,PANEL,1.0)
+    for i in 0..3 {
+        let x = l.left+stride*i.to_f32()
+        let selected = s[RUBY_EFFECT] == i.to_f32()
+        if selected {
+            box(mut out,x+3.0,top+3.0,stride-6.0,42.0,13.0,blend(PANEL,l.accent,0.18),1.0)
+        }
+        let color = if selected { blend(l.accent,WHITE,0.51) } else { GRAY }
+        let ref = -10.0-i.to_f32()
+        emit(mut out,11,x+5.0,top,stride-10.0,48.0,14.0,color,701.0,ref)
+        let flag: f32 = if selected { 1.0 } else { 0.0 }
+        emit(mut out,12,x,top,stride,48.0,64.0+i.to_f32(),0,flag,ref)
+    }
+}
+
+fn quick_controls(mut out: [f32], l: Layout, s: [f32], top: f32) {
+    let w = l.right-l.left
+    let mid = (l.left+l.right)*0.5
+    let many = s[THEME_COUNT] > 1.0
+    let inset: f32 = if many { 48.0 } else { 0.0 }
+    if many {
+        chevron(mut out,l.left+22.0,top+24.0,-1.0)
+        chevron(mut out,l.right-22.0,top+24.0,1.0)
+        hit(mut out,l.left,top,48.0,48.0,20,-1.0,"Tema precedente")
+        hit(mut out,l.right-48.0,top,48.0,48.0,21,-1.0,"Tema successivo")
+    }
+    emit(mut out,11,l.left+inset,top,w-2.0*inset,48.0,22.0,INK,701.0,-9.0)
+    let link = blend(l.accent,WHITE,0.36)
+    hit(mut out,l.left+inset,top,w-2.0*inset,48.0,67,-1.0,"Gestisci temi")
+    palette(mut out,l,s,top+54.0)
+    let y = top+124.0
+    let enabled = s[AUTOMATIC]*s[CONNECTED]
+    line(mut out,l.left,y,l.right,y,0.9,EDGE,1.0)
+    layers(mut out,l.left+14.0,y+32.0,link)
+    label(mut out,l.left+34.0,y+5.0,52.0,54.0,16.0,650,link,0,"Temi")
+    hit(mut out,l.left,y+4.0,94.0,56.0,67,-1.0,"Temi")
+    let split = mid-43.0
+    line(mut out,split,y+21.0,split,y+43.0,1.0,EDGE,1.0)
+    label(mut out,split+14.0,y+5.0,l.right-split-74.0,54.0,15.0,600,INK,0,"Nelle altre app")
+    switch_track(mut out,l.right-25.0,y+32.0,enabled,l.accent)
+    hit(mut out,split,y+4.0,l.right-split,56.0,13,enabled,"Goccia automatica nelle altre app")
+}
+
+fn home(mut out: [f32], l: Layout, s: [f32]) {
+    let hero = std.f32.clamp(l.height-376.0,190.0,470.0)
+    let bottom = 78.0+hero
+    header(mut out,l,39.0,s[PHASE] != IDLE)
+    let w = std.num.min(544.0,l.width)
+    emit(mut out,13,(l.width-w)*0.5,78.0,w,hero,0.0,l.accent,1.0,0.0)
+    caption(mut out,l,s,bottom)
+    let top = std.num.max(bottom+73.0,l.height-211.0)
+    if s[PHASE] == IDLE { quick_controls(mut out,l,s,top) }
+    out[1] = top+211.0
+}
+
+fn screen(s: [f32], mut out: [f32]) -> i32 {
+    let l = layout(s)
+    begin(mut out,l.height)
+    if s[PAGE] == HOME && split_view(l) { wide_home(mut out,l,s) }
+    else if s[PAGE] == HOME { home(mut out,l,s) }
+    else { page(mut out,l,s) }
+    out[0].to_i32()
+}

@@ -1,0 +1,164 @@
+namespace goccia_audio
+
+// Overlay input and output are physical pixels. Position in preferences
+// is a fraction of free travel so it survives rotations and density changes.
+const SCREEN_W: u64 = 0
+const SCREEN_H: u64 = 1
+const DENSITY: u64 = 2
+const STATUS: u64 = 3
+const KEYBOARD: u64 = 4
+const MODERN: u64 = 5
+const REL_X: u64 = 6
+const REL_Y: u64 = 7
+const WINDOW_TOP: u64 = 8
+const SHIFT_X: u64 = 9
+const SHIFT_Y: u64 = 10
+const WINDOW_W: u64 = 11
+const WINDOW_H: u64 = 12
+const WINDOW_X: u64 = 13
+const WINDOW_Y: u64 = 14
+const OFFSET: u64 = 15
+const HIT_LEFT: u64 = 16
+const HIT_TOP: u64 = 17
+const HIT_RIGHT: u64 = 18
+const HIT_BOTTOM: u64 = 19
+const EXPANDED: u64 = 20
+
+const BASE_BUBBLE: f32 = 68.0
+
+fn bubble_side(s: [f32], p: [f32]) -> f32 {
+    let percent = size_percent(s[FLOAT_SIZE].to_i32()).to_f32()
+    let requested = std.f32.round(BASE_BUBBLE*percent*0.01*p[DENSITY])
+    std.num.min(requested,std.num.min(p[SCREEN_W],p[SCREEN_H]))
+}
+
+fn free_y(p: [f32], side: f32) -> f32 {
+    std.num.max(1.0,p[SCREEN_H]-side-40.0*p[DENSITY])
+}
+
+fn drag(mut s: [f32], mut p: [f32]) -> i32 {
+    if s[PHASE] != IDLE { return 0 }
+    let width = bubble_side(s,p)
+    let range = std.num.max(1.0,p[SCREEN_W]-width)
+    let vertical = free_y(p,width)
+    let follow = s[FOLLOW] == 1.0
+    if follow {
+        p[REL_Y] = p[WINDOW_TOP]/vertical
+        s[FOLLOW] = 0.0
+    }
+    p[REL_X] = unit(p[REL_X]+p[SHIFT_X]*p[DENSITY]/range)
+    p[REL_Y] = unit(p[REL_Y]+p[SHIFT_Y]*p[DENSITY]/vertical)
+    if follow { return 1 }
+    0
+}
+
+fn overlay_y(s: [f32], p: [f32]) -> f32 {
+    let d = p[DENSITY]
+    let vertical = free_y(p,p[WINDOW_H])
+    if s[FOLLOW] == 0.0 { return unit(p[REL_Y])*vertical }
+    if p[KEYBOARD] < 0.0 { return 0.43*vertical }
+    p[KEYBOARD]-p[STATUS]-p[WINDOW_H]-7.0*d
+}
+
+fn overlay_layout(s: [f32], mut p: [f32]) {
+    let d = p[DENSITY]
+    let width = bubble_side(s,p)
+    let left = unit(p[REL_X])*(p[SCREEN_W]-width)
+    let wide = p[EXPANDED] == 1.0 || p[MODERN] == 1.0
+    let desired = if wide { std.f32.round(280.0*d) } else { width }
+    let w = std.num.min(p[SCREEN_W],desired)
+    let h = width
+    let x = std.f32.round(std.f32.clamp(left-(w-width)*0.5,0.0,p[SCREEN_W]-w))
+    p[WINDOW_W] = w
+    p[WINDOW_H] = h
+    p[WINDOW_X] = x
+    let y = overlay_y(s,p)
+    p[WINDOW_Y] = std.f32.round(std.num.max(0.0,y))
+    let center = left+width*0.5-x
+    p[OFFSET] = (center-w*0.5)/d
+    p[HIT_LEFT] = std.f32.floor(center-width*0.5)
+    p[HIT_RIGHT] = std.f32.ceil(center+width*0.5)
+    p[HIT_TOP] = 0.0
+    p[HIT_BOTTOM] = h
+}
+
+fn overlay(s: [f32], mut p: [f32]) -> i32 {
+    if s[AUTOMATIC] == 0.0 || s[CONNECTED] == 0.0 { return 0 }
+    if s[VISIBLE] == 1.0 { return 1 }
+    if s[FLOATING] == 0.0 && (s[PHASE] != IDLE || s[EDITING] == 0.0) { return 1 }
+    if s[PHASE] != IDLE { p[EXPANDED] = 1.0 }
+    overlay_layout(s,mut p)
+    2
+}
+
+fn service_event(mut s: [f32], mut p: [f32]) -> i32 {
+    let from_event = p[2] == 1.0
+    if from_event && (s[AUTOMATIC] == 0.0 || s[VISIBLE] == 1.0 || p[3] == 1.0) {
+        return 3
+    }
+    if s[AUTOMATIC] == 0.0 || s[CONNECTED] == 0.0 {
+        s[EDITING] = 0.0
+        return 0
+    }
+    if s[VISIBLE] == 1.0 {
+        s[EDITING] = 0.0
+        if p[0] == 0.0 && p[1] == 1.0 { return 1 }
+        return 0
+    }
+    // Coalesce bursts while the keyboard opens. During a live recording
+    // revalidate the target sooner so focus loss stops capture promptly.
+    p[4] = if s[FLOATING] == 1.0 { 32.0 } else { 90.0 }
+    2
+}
+
+test "keyboard positioning and manual drag use the same coordinate system" {
+    let s: Vec<f32> = []
+    let p: Vec<f32> = []
+    for i in 0..64 {
+        s.push(0.0)
+        p.push(0.0)
+    }
+    s[FOLLOW] = 1.0
+    p[SCREEN_W] = 1080.0
+    p[SCREEN_H] = 2000.0
+    p[DENSITY] = 2.0
+    p[STATUS] = 48.0
+    p[KEYBOARD] = 1440.0
+    p[MODERN] = 1.0
+    p[REL_X] = 1.0
+    overlay_layout(s,mut p)
+    assert p[WINDOW_Y] == 1242.0
+    assert p[WINDOW_X]+p[HIT_RIGHT] == 1080.0
+    p[WINDOW_TOP] = p[WINDOW_Y]
+    p[SHIFT_Y] = 12.0
+    assert drag(mut s,mut p) == 1
+    overlay_layout(s,mut p)
+    assert p[WINDOW_Y] == 1266.0
+}
+
+test "all floating sizes stay inside the display and above the keyboard" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 21] = [0.0; 21]
+    p[SCREEN_W] = 1272.0
+    p[SCREEN_H] = 2800.0
+    p[STATUS] = 84.0
+    p[DENSITY] = 3.5
+    p[KEYBOARD] = 1640.0
+    s[FOLLOW] = 1.0
+    for i in 0..4 {
+        s[FLOAT_SIZE] = i.to_f32()
+        for edge in 0..2 {
+            p[REL_X] = edge.to_f32()
+            for modern in 0..2 {
+                p[MODERN] = modern.to_f32()
+                overlay_layout(s,mut p)
+                assert p[WINDOW_H] == std.f32.round(238.0*size_percent(i.to_i32()).to_f32()/100.0)
+                assert p[HIT_RIGHT]-p[HIT_LEFT] == p[WINDOW_H]
+                assert p[HIT_LEFT] >= 0.0 && p[HIT_RIGHT] <= p[WINDOW_W]
+                assert p[WINDOW_X]+p[WINDOW_W] <= p[SCREEN_W]
+                let gap = p[KEYBOARD]-p[STATUS]-p[WINDOW_Y]-p[WINDOW_H]
+                assert gap >= 24.0 && gap <= 25.0
+            }
+        }
+    }
+}

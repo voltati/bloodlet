@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "name": "Liquid Metal",
+  "home": {"material":"metal", "effect":"mercury", "accent":"#759fff"},
+  "floating": {"material":"metal", "effect":"mercury", "accent":"#759fff"}
+}
