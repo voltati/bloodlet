@@ -95,12 +95,12 @@ priv fn ref_pixel_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
             tiles[k+3] = light
             tiles[k+4] = rgb.to_f32()
             if born >= 1.0 {
-                pixel_lens(mut out,fixed,u,v,h,lift)
+                pixel_lens(mut out,fixed,u,v,h,lift,f.effect)
                 fixed += 1
             } else {
                 growing += 1
                 growth += born
-                pixel_lens(mut out,160-growing,u,v,h,lift)
+                pixel_lens(mut out,160-growing,u,v,h,lift,f.effect)
             }
         }
     }
@@ -178,6 +178,25 @@ priv fn assert_pixel_art_equiv(f: Frame, r: f32, samples: [f32]) needs { std.r#t
     for i in POINTS_START..12000 {
         assert std.f32.abs(opt[i] - ref_out[i]) < 0.00001
     }
+    // begin() reserves two header floats; emit() appends 9-float commands.
+    let p: u64 = 2
+    let line_batches: u64 = 0
+    while p < cmd_end {
+        assert p+9 <= cmd_end
+        if opt[p].to_i32() == DRAW_LINES {
+            let start = opt[p+1].to_u64()
+            let len = opt[p+2].to_u64()
+            assert start >= POINTS_START && (start-POINTS_START)%4 == 0
+            assert len <= PIXEL_STRIDE && start+len <= 12000
+            for j in 0..len {
+                assert std.f32.abs(opt[start+j] - ref_out[start+j]) < 0.00001
+            }
+            line_batches += 1
+        }
+        p += 9
+    }
+    assert p == cmd_end
+    if r > 0.0 { assert line_batches > 0 }
 }
 
 test "pixel_art static grid tables match exact runtime math for all 169 points" {
@@ -264,6 +283,42 @@ test "pixel_art matches reference while decoding and cancelling in full and part
         assert_pixel_art_equiv(sample_frame(false, 1.0, 6.9, 0.6, can, 0.55, 0.0, 11), 104.0, samples)
         assert_pixel_art_equiv(sample_frame(false, 1.0, 6.9, 0.6, can, 1.0, 1.0, 12), 104.0, samples)
         assert_pixel_art_equiv(sample_frame(true, 1.0, 6.9, 0.6, can, 0.0, 0.0, 5), 31.0, samples)
+    }
+}
+
+test "pixel_art skips unemitted lens batches for effects 4 and 0" {
+    let samples = sample_waveform()
+    let effects: [i32; 2] = [4, 0]
+    let kept_passes: [u64; 2] = [7, 9]
+    for e in 0..2 {
+        let eff = effects[e]
+        let limit = POINTS_START+kept_passes[e]*PIXEL_STRIDE
+        let opens: [f32; 2] = [0.0, 1.0]
+        for open in opens {
+            let out: [f32; 12000] = [0.0; 12000]
+            begin(mut out, 0.0)
+            pixel_art(mut out, sample_frame(false, open, 3.4, 0.61, 0.0, 0.0, 0.0, eff), 104.0, samples)
+            let cmd_end = out[0].to_u64()
+            // begin() reserves two header floats; emit() appends 9-float commands.
+            let p: u64 = 2
+            let line_batches: u64 = 0
+            while p < cmd_end {
+                assert p+9 <= cmd_end
+                if out[p].to_i32() == DRAW_LINES {
+                    let start = out[p+1].to_u64()
+                    let len = out[p+2].to_u64()
+                    assert start >= POINTS_START && (start-POINTS_START)%4 == 0
+                    assert len <= PIXEL_STRIDE && start+len <= limit
+                    line_batches += 1
+                }
+                p += 9
+            }
+            assert p == cmd_end
+            assert line_batches > 0
+            for i in limit..12000 {
+                assert out[i] == 0.0
+            }
+        }
     }
 }
 
