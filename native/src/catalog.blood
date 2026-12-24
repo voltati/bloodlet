@@ -25,7 +25,7 @@ fn display_name(name: str, id: str) -> str {
         pending = false
     }
     if clean.is_empty() { return id.clone() }
-    std.text.from_utf8_lossy(clean)
+    std.bytes.Bytes.into_str_lossy(move clean)
 }
 
 fn order_apps(a: AppEntry, b: AppEntry) -> std.Ordering {
@@ -34,13 +34,15 @@ fn order_apps(a: AppEntry, b: AppEntry) -> std.Ordering {
 }
 
 fn read_apps(raw: str, own_id: str) -> Vec<AppEntry> {
-    let fields = raw.split("\0")
+    let fields = raw.split_views("\0")
     let rows = Vec.with_capacity<AppEntry>(fields.len()/2)
     let seen = std.Set.new<str>()
     for i in 0..(fields.len()/2) {
-        let package = fields[2*i+1].clone()
-        if package.is_empty() || package == own_id { continue }
-        if !seen.insert(package.clone()) { continue }
+        let raw_pkg = fields[2*i+1]
+        if raw_pkg.is_empty() || raw_pkg == own_id { continue }
+        if seen.contains(raw_pkg) { continue }
+        let package = raw_pkg.to_owned()
+        let _ = seen.insert(package.clone())
         let name = display_name(fields[2*i],package)
         let key = searchable(name)
         let lookup = searchable(package)
@@ -52,6 +54,7 @@ fn read_apps(raw: str, own_id: str) -> Vec<AppEntry> {
 
 fn catalog(raw: str, own_id: str, mut bytes: std.bytes.Bytes) {
     let rows = read_apps(raw,own_id)
+    if !rows.is_empty() { bytes.reserve(std.num.min(raw.len()*2,65536)) }
     for i in 0..rows.len() {
         let item = rows[i]
         let same_before = i > 0 && rows[i-1].key == item.key
@@ -62,17 +65,20 @@ fn catalog(raw: str, own_id: str, mut bytes: std.bytes.Bytes) {
             bytes.push_str(item.package)
         }
         bytes.push_byte(0)
-        append_column(mut bytes,item.package)
-        append_column(mut bytes,item.key)
-        append_column(mut bytes,item.lookup)
+        bytes.push_str(item.package)
+        bytes.push_byte(0)
+        bytes.push_str(item.key)
+        bytes.push_byte(0)
+        bytes.push_str(item.lookup)
+        bytes.push_byte(0)
     }
 }
 
-fn selection_set(raw: Vec<str>) -> std.Set<str> {
+fn selection_set(raw: Vec<view str>) -> std.Set<str> {
     let selected = std.Set.new<str>()
     for i in 1..raw.len() {
         if raw[i].is_empty() { continue }
-        let _ = selected.insert(raw[i].clone())
+        let _ = selected.insert(raw[i].to_owned())
     }
     selected
 }
@@ -80,42 +86,64 @@ fn selection_set(raw: Vec<str>) -> std.Set<str> {
 // Search indexed keys. Return only the visible rows with their selection
 // state so the UI can always refer to the displayed order by row number.
 fn search_apps(raw: str, term: str, mut bytes: std.bytes.Bytes) {
-    let request = term.split("\0")
+    let request = term.split_views("\0")
     let chosen = selection_set(request)
+    let has_chosen = !chosen.is_empty()
     let query = searchable(request[0])
-    let terms = query.split(" ")
-    let fields = raw.split("\0")
+    let fields = raw.split_views("\0")
     let count = fields.len()/4
-    let scores = Vec.with_capacity<u64>(count)
-    for i in 0..count {
-        let title = fields[4*i+2]
-        let id = fields[4*i+3]
-        scores.push(relevance(title,id,query,terms))
-    }
-    for score in 0..5 {
+    if query.is_empty() {
+        if count > 0 { bytes.reserve(std.num.min(raw.len(),65536)) }
         for i in 0..count {
-            if scores[i] != score { continue }
             let package = fields[4*i+1]
-            append_column(mut bytes,package)
-            append_column(mut bytes,fields[4*i])
-            if chosen.contains(package) { bytes.push_byte('1') }
+            bytes.push_str(package)
+            bytes.push_byte(0)
+            bytes.push_str(fields[4*i])
+            bytes.push_byte(0)
+            if has_chosen && chosen.contains(package) { bytes.push_byte('1') }
             else { bytes.push_byte('0') }
             bytes.push_byte(0)
         }
-        if query.is_empty() { break }
+        return
+    }
+    let multi = std.text.find_byte_in(query,0,query.len(),' ') < query.len()
+    let terms: Vec<view str> = if multi { query.split_views(" ") } else { [] }
+    let scores = Vec.with_capacity<u64>(count)
+    let buckets: u32 = 0
+    for i in 0..count {
+        let title = fields[4*i+2]
+        let id = fields[4*i+3]
+        let score = relevance(title,id,query,terms)
+        scores.push(score)
+        if score < 5 { buckets = buckets | (1u32 << score.to_u32()) }
+    }
+    for score in 0..5 {
+        if (buckets & (1u32 << score.to_u32())) == 0 { continue }
+        for i in 0..count {
+            if scores[i] != score { continue }
+            let package = fields[4*i+1]
+            bytes.push_str(package)
+            bytes.push_byte(0)
+            bytes.push_str(fields[4*i])
+            bytes.push_byte(0)
+            if has_chosen && chosen.contains(package) { bytes.push_byte('1') }
+            else { bytes.push_byte('0') }
+            bytes.push_byte(0)
+        }
     }
 }
 
 fn toggle_package(raw: str, id: str, mode: i32, mut bytes: std.bytes.Bytes) {
     let change = (mode == 1 || mode == 2) && !id.is_empty()
     let add = change
-    for package in raw.split("\0") {
+    for package in raw.split_views("\0") {
         if package.is_empty() { continue }
         if change && package == id {
             add = false
             continue
         }
-        append_column(mut bytes,package)
+        bytes.push_str(package)
+        bytes.push_byte(0)
     }
     if add { append_column(mut bytes,id) }
 }
