@@ -355,6 +355,18 @@ pub fn bench_data_history_delete_50(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
+pub fn bench_data_history_clear(mut b: std.perf.Bencher) -> u64 {
+    let archive = fixture_history_json(50)
+    let empty: Vec<u8> = []
+    let out = Vec.filled<u8>(64,0)
+    let acc: u64 = 0u64
+    while b.step() {
+        let n = process_data(3,0,0,0,archive.view_of(),empty,mut out)
+        acc = acc.wrapping_add(n.to_u64())
+    }
+    acc
+}
+
 pub fn bench_data_theme_catalog(mut b: std.perf.Bencher) -> u64 {
     let empty: Vec<u8> = []
     let out: [u8; 1024] = [0; 1024]
