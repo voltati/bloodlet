@@ -1,0 +1,320 @@
+namespace goccia_audio
+
+// Exact unoptimized reference implementation of pixel_art for equivalence tests.
+priv fn ref_pixel_pattern(effect: i32, time: f32, depth: f32, turn: f32, ray: f32,
+                          axial: f32, orbit: f32, grain: f32) -> f32 {
+    if effect == 11 {
+        let u = time*0.65-2.0*turn+0.48*depth
+        let lag = u-std.f32.floor(u+0.13)
+        let head = smooth(1.0-std.f32.abs(lag)*7.7)
+        let tail = smooth(1.0-std.f32.abs(lag-0.15)*3.5)
+        return (0.36+0.78*depth)*(0.86*head+0.61*tail)
+    }
+    if effect == 12 {
+        let u = time*0.85-0.62*depth+ray*(5.0/12.0)
+        let flight = pixel_cycle(u)
+        let flare = pixel_cycle(2.0*u-0.23)
+        return flight*flight*flight*(0.56+0.53*axial)+0.46*depth*sq(flare)*(1.0-axial)
+    }
+    let band = pixel_cycle(time*0.75-depth*1.46+0.046*grain)
+    sq(band)*(0.40+0.50*orbit)+0.26*depth*sq(orbit)
+}
+
+priv fn ref_pixel_light(f: Frame, time: f32, listen: f32, held: f32, samples: [f32],
+                        x: f32, y: f32, depth: f32, edge: f32, seed: f32) -> f32 {
+    let turn = std.f32.atan2(y,x+0.000001)/(2.0*std.f32.PI)
+    let ray = std.f32.floor(turn*12.0+0.5)
+    let axial = 1.0-std.f32.abs(turn*12.0-ray)*2.0
+    let orbit = pixel_cycle(4.0*turn-time*0.6+0.28*depth)
+    let grain = pixel_cycle(0.37*x+0.69*y+0.17*x*y)
+    let age = depth*(0.29+0.06*axial)
+    let front = echo_at(samples,age)
+    let trail = echo_at(samples,age+0.085)
+    let attack = unit(front-trail)
+    let echo = echo_at(samples,0.84*depth+0.12*orbit)
+    let power = listen*(0.45*front+0.21*trail+0.58*attack+0.26*echo+
+                        f.voice*(0.37*seed+0.21*edge))
+    let pattern = ref_pixel_pattern(f.effect,time,depth,turn,ray,axial,orbit,grain)
+    let rim = edge*(0.13*listen+0.18*held)
+    let launch = smooth(1.0-std.f32.abs(f.open*5.2-1.1-depth*3.0))
+    let energy = pattern*(0.84+0.12*listen)+power*(0.52+0.24*pattern)+
+                 rim*(0.38+0.62*orbit)+0.43*launch
+    let live = 0.12+0.09*grain+0.84*seed+energy
+    let scan = pixel_cycle(1.75*depth+time*0.95)
+    let decoding = 0.12+sq(scan)*(0.80+0.38*orbit)+0.45*seed
+    let warning = 0.035+edge*(0.61+0.38*orbit)+0.15*depth
+    let level = mix(mix(live,decoding,f.decode),warning,f.cancel)
+    smooth((level-0.045)*0.78)
+}
+
+priv fn ref_pixel_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
+    if r <= 0.0 { return }
+    let reach = if f.mini { 3.0+unit(f.open) } else { 4.0+2.0*unit(f.open) }
+    let pitch = r/(reach+1.0+0.28*(1.0-f.open))
+    let listen = smooth(f.open*1.6)*(1.0-f.cancel)
+    let accent = blend(f.color,0xfc3654,f.cancel)
+    let ink = blend(0x04111c,0x230817,f.cancel)
+    let cyan = blend(accent,0x00c8ff,0.87*(1.0-f.cancel))
+    let white = blend(0xf6ffff,0xffb398,f.cancel)
+    let time = f.time*(5.0/std.f32.PI)
+    let held = f.held*listen*(1.0-f.decode)
+    let tiles: [f32; 800] = [0.0; 800]
+    let fixed: u64 = 0
+    let growing: u64 = 0
+    let growth: f32 = 0.0
+    let n: u64 = if f.mini { 9 } else { 13 }
+    for row in 0..n {
+        let y = row.to_f32()-(n/2).to_f32()
+        for col in 0..n {
+            let x = col.to_f32()-(n/2).to_f32()
+            let ax = std.f32.abs(x)
+            let ay = std.f32.abs(y)
+            let side = std.num.max(ax,ay)
+            let course = std.num.max(side,std.f32.floor((3.0*(ax+ay)+4.0)/5.0))
+            let delay = 0.24*std.num.min(ax,ay)/std.num.max(1.0,side)
+            let born = smooth(1.0+(reach-course)/(1.0-delay))
+            if born < 0.002 { continue }
+            let distance = 0.86*side+0.14*std.f32.sqrt(x*x+y*y)
+            let depth = unit(distance/reach)
+            let edge = smooth((depth-0.54)*2.2)
+            let seed = smooth(1.0-distance/2.16)
+            let light = ref_pixel_light(f,time,listen,held,samples,x,y,depth,edge,seed)
+            let thrust = edge*((light-0.66)*(0.29+0.19*held)-0.34*f.cancel)
+            let spread = 1.0+(thrust-0.38*(1.0-born))/reach
+            let h = pitch*born*(0.37+0.055*light+edge*(0.095*light-0.09))
+            let lift = pitch*born*(0.07+0.19*light+0.085*seed+0.075*edge*held)
+            let u = pitch*x*spread-lift*0.26
+            let v = pitch*(y*spread+0.065)-lift*0.78
+            let tone = blend(accent,cyan,smooth(0.65*depth+0.46-0.79*light)*(1.0-seed))
+            let glass = blend(ink,tone,0.025+light*1.52)
+            let rgb = blend(glass,white,smooth((light-0.75)*4.0))
+            let k = 5*(fixed+growing)
+            tiles[k] = u
+            tiles[k+1] = v
+            tiles[k+2] = h
+            tiles[k+3] = light
+            tiles[k+4] = rgb.to_f32()
+            if born >= 1.0 {
+                pixel_lens(mut out,fixed,u,v,h,lift)
+                fixed += 1
+            } else {
+                growing += 1
+                growth += born
+                pixel_lens(mut out,160-growing,u,v,h,lift)
+            }
+        }
+    }
+    let small = pitch*growth/std.num.max(1.0,growing.to_f32())
+    pixel_shadow(mut out,0,fixed,pitch,ink)
+    pixel_shadow(mut out,160-growing,growing,small,ink)
+    for i in 0..(fixed+growing) {
+        let k = i*5
+        let x = tiles[k]
+        let y = tiles[k+1]
+        let h = tiles[k+2]
+        let rgb = tiles[k+4].to_i32()
+        let wall = blend(ink,rgb,0.24+0.13*tiles[k+3])
+        box(mut out,x-h,y-h,2.0*h,2.42*h,0.17*h,wall,1.0)
+        box(mut out,x-h,y-h,2.0*h,2.0*h,0.17*h,rgb,1.0)
+    }
+    pixel_finish(mut out,0,fixed,pitch,f.effect)
+    pixel_finish(mut out,160-growing,growing,small,f.effect)
+    if f.cancel >= 1.0 || (f.effect != 5 && f.effect != 11 && f.effect != 12) { return }
+    for i in 0..(fixed+growing) {
+        let k = i*5
+        let light = tiles[k+3]
+        if light < 0.39 || i%3 != 0 { continue }
+        let x = tiles[k]
+        let y = tiles[k+1]
+        let clearance = r-std.num.max(std.f32.abs(x),std.f32.abs(y))
+        let size = std.num.min(tiles[k+2]*3.28,clearance)
+        glow(mut out,x,y,size,size,0xc5fff7,(light-0.39)*0.25*(1.0-f.cancel))
+    }
+}
+
+priv fn sample_frame(mini: bool, open: f32, time: f32, voice: f32,
+                     cancel: f32, decode: f32, held: f32, effect: i32) -> Frame {
+    Frame {
+        mini,
+        width: if mini { 60.0 } else { 390.0 },
+        size: if mini { 60.0 } else { 194.4 },
+        cap: if mini { 30.0 } else { 34.0 },
+        travel: if mini { 0.0 } else { 115.0 * open },
+        open,
+        time,
+        voice,
+        cancel,
+        decode,
+        color: 0x759fff,
+        height: if mini { 60.0 } else { 240.0 },
+        held,
+        effect,
+        elapsed: time
+    }
+}
+
+priv fn sample_waveform() -> [f32; 27] {
+    let s: [f32; 27] = [0.0; 27]
+    for i in 0..27 {
+        let t = i.to_f32() / 26.0
+        s[i] = unit(0.18 + 0.55 * std.f32.abs(std.f32.sin(t * 7.3 + 0.4))
+                    + 0.22 * std.f32.cos(t * 13.0))
+    }
+    s
+}
+
+priv fn assert_pixel_art_equiv(f: Frame, r: f32, samples: [f32]) needs { std.r#test.Asserts } {
+    let opt: [f32; 12000] = [0.0; 12000]
+    let ref_out: [f32; 12000] = [0.0; 12000]
+    begin(mut opt, 0.0)
+    begin(mut ref_out, 0.0)
+    pixel_art(mut opt, f, r, samples)
+    ref_pixel_art(mut ref_out, f, r, samples)
+    assert opt[0] == ref_out[0]
+    let cmd_end = opt[0].to_u64()
+    for i in 0..cmd_end {
+        assert std.f32.abs(opt[i] - ref_out[i]) < 0.00001
+    }
+    for i in POINTS_START..12000 {
+        assert std.f32.abs(opt[i] - ref_out[i]) < 0.00001
+    }
+}
+
+test "pixel_art static grid tables match exact runtime math for all 169 points" {
+    for gy in 0..13 {
+        let y = (gy.to_i32() - 6).to_f32()
+        for gx in 0..13 {
+            let x = (gx.to_i32() - 6).to_f32()
+            let idx = gy * 13 + gx
+            let ring = PIXEL_RING[idx].to_u64()
+            let ax = std.f32.abs(x)
+            let ay = std.f32.abs(y)
+            let side = std.num.max(ax, ay)
+            let course = std.num.max(side, std.f32.floor((3.0 * (ax + ay) + 4.0) / 5.0))
+            let delay = 0.24 * std.num.min(ax, ay) / std.num.max(1.0, side)
+            let dist = 0.86 * side + 0.14 * std.f32.sqrt(x * x + y * y)
+            let seed = smooth(1.0 - dist / 2.16)
+            let turn = std.f32.atan2(y, x + 0.000001) / (2.0 * std.f32.PI)
+            let ray = std.f32.floor(turn * 12.0 + 0.5)
+            let axial = 1.0 - std.f32.abs(turn * 12.0 - ray) * 2.0
+            let grain = pixel_cycle(0.37 * x + 0.69 * y + 0.17 * x * y)
+            assert RING_COURSE[ring] == course
+            assert std.f32.abs(RING_ONE_MINUS_DELAY[ring] - (1.0 - delay)) < 0.000001
+            assert std.f32.abs(RING_DIST[ring] - dist) < 0.000001
+            assert std.f32.abs(RING_SEED[ring] - seed) < 0.000001
+            assert std.f32.abs(PIXEL_TURN[idx] - turn) < 0.000001
+            assert PIXEL_RAY[idx].to_f32() == ray
+            assert std.f32.abs(PIXEL_AXIAL[idx] - axial) < 0.000001
+            assert std.f32.abs(PIXEL_GRAIN[idx] - grain) < 0.000001
+        }
+    }
+}
+
+test "pixel_art matches reference in idle and mini modes across all effects" {
+    let samples = sample_waveform()
+    let effects: [i32; 5] = [5, 11, 12, 0, 4]
+    let times: [f32; 3] = [0.0, 2.37, 35.4]
+    for eff in effects {
+        for t in times {
+            assert_pixel_art_equiv(sample_frame(false, 0.0, t, 0.0, 0.0, 0.0, 0.0, eff), 72.0, samples)
+            assert_pixel_art_equiv(sample_frame(true, 0.0, t, 0.0, 0.0, 0.0, 0.0, eff), 24.0, samples)
+        }
+    }
+    assert_pixel_art_equiv(sample_frame(false, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 5), 0.0, samples)
+}
+
+test "pixel_art matches reference while opening and growing across launch boundaries" {
+    let samples = sample_waveform()
+    let opens: [f32; 7] = [0.015, 0.02, 0.18, 0.46, 0.77, 0.98, 0.985]
+    let effects: [i32; 3] = [5, 11, 12]
+    for eff in effects {
+        for open in opens {
+            assert_pixel_art_equiv(sample_frame(false, open, 4.15, 0.55, 0.0, 0.0, 0.0, eff), 92.0, samples)
+            assert_pixel_art_equiv(sample_frame(false, open, 4.15, 0.55, 0.0, 0.0, 1.0, eff), 92.0, samples)
+            assert_pixel_art_equiv(sample_frame(true, open, 4.15, 0.55, 0.0, 0.0, 0.0, eff), 29.0, samples)
+        }
+    }
+}
+
+test "pixel_art matches reference while listening across effects, voice and hold states" {
+    let samples = sample_waveform()
+    let effects: [i32; 5] = [5, 11, 12, 0, 4]
+    let times: [f32; 3] = [0.42, 7.85, 31.2]
+    for eff in effects {
+        for t in times {
+            assert_pixel_art_equiv(sample_frame(false, 1.0, t, 0.72, 0.0, 0.0, 0.0, eff), 104.0, samples)
+            assert_pixel_art_equiv(sample_frame(false, 1.0, t, 0.72, 0.0, 0.0, 1.0, eff), 104.0, samples)
+            assert_pixel_art_equiv(sample_frame(true, 1.0, t, 0.72, 0.0, 0.0, 0.0, eff), 31.0, samples)
+        }
+    }
+}
+
+test "pixel_art matches reference while decoding and cancelling in full and partial blends" {
+    let samples = sample_waveform()
+    let decodes: [f32; 3] = [1.0, 0.37, 0.82]
+    for dec in decodes {
+        assert_pixel_art_equiv(sample_frame(false, 1.0, 5.2, 0.4, 0.0, dec, 0.0, 5), 104.0, samples)
+        assert_pixel_art_equiv(sample_frame(false, 1.0, 5.2, 0.4, 0.0, dec, 0.0, 11), 104.0, samples)
+        assert_pixel_art_equiv(sample_frame(false, 1.0, 5.2, 0.4, 0.0, dec, 0.0, 12), 104.0, samples)
+        assert_pixel_art_equiv(sample_frame(true, 1.0, 5.2, 0.4, 0.0, dec, 0.0, 5), 31.0, samples)
+    }
+    let cancels: [f32; 3] = [1.0, 0.43, 0.79]
+    for can in cancels {
+        assert_pixel_art_equiv(sample_frame(false, 1.0, 6.9, 0.6, can, 0.0, 0.0, 5), 104.0, samples)
+        assert_pixel_art_equiv(sample_frame(false, 1.0, 6.9, 0.6, can, 0.55, 0.0, 11), 104.0, samples)
+        assert_pixel_art_equiv(sample_frame(false, 1.0, 6.9, 0.6, can, 1.0, 1.0, 12), 104.0, samples)
+        assert_pixel_art_equiv(sample_frame(true, 1.0, 6.9, 0.6, can, 0.0, 0.0, 5), 31.0, samples)
+    }
+}
+
+priv fn run_pixel_art_bench(mut b: std.perf.Bencher, mini: bool, open: f32, voice: f32,
+                            cancel: f32, decode: f32, held: f32, effect: i32, r: f32) -> u64 {
+    let out: [f32; 12000] = [0.0; 12000]
+    let samples = sample_waveform()
+    let f = sample_frame(mini, open, 1.25, voice, cancel, decode, held, effect)
+    let acc: u64 = 0u64
+    while b.step() {
+        f.time += 0.016
+        if f.time >= 36.0 { f.time = 0.0 }
+        begin(mut out, 0.0)
+        pixel_art(mut out, f, r, samples)
+        acc = acc.wrapping_add(out[0].to_u64().wrapping_add(out[POINTS_START].to_i32().to_u64()))
+    }
+    acc
+}
+
+pub fn bench_pixel_art_idle(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 0.0, 0.0, 0.0, 0.0, 0.0, 5, 72.0)
+}
+
+pub fn bench_pixel_art_idle_effect11(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 0.0, 0.0, 0.0, 0.0, 0.0, 11, 72.0)
+}
+
+pub fn bench_pixel_art_opening(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 0.52, 0.45, 0.0, 0.0, 0.0, 5, 92.0)
+}
+
+pub fn bench_pixel_art_listening_effect5(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 1.0, 0.72, 0.0, 0.0, 0.0, 5, 104.0)
+}
+
+pub fn bench_pixel_art_listening_effect11(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 1.0, 0.72, 0.0, 0.0, 0.0, 11, 104.0)
+}
+
+pub fn bench_pixel_art_listening_effect12(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 1.0, 0.72, 0.0, 0.0, 0.0, 12, 104.0)
+}
+
+pub fn bench_pixel_art_decoding(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 1.0, 0.0, 0.0, 1.0, 0.0, 5, 104.0)
+}
+
+pub fn bench_pixel_art_cancelling(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 1.0, 0.0, 1.0, 0.0, 0.0, 5, 104.0)
+}
+
+pub fn bench_pixel_art_mini_idle(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, true, 0.0, 0.0, 0.0, 0.0, 0.0, 5, 24.0)
+}
