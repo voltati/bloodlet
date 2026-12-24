@@ -426,6 +426,7 @@ fn compile_skin(t: Vec<ThemeField>, obj: u64) -> Vec<f32> fails { std.Malformed 
     }
     code[109] = theme_option_at(t,s_release,320.0,1.0,2000.0)?
     code[110] = art.to_f32()
+    if art == 4 && !idle_uses_clock(t,obj) { code[CUSTOM] = CUSTOM_STATIC }
     let color = rgb.to_i32()
     let light = (color/65536)*3+(color/256%256)*6+(color%256)
     code[115] = if light < 900 { blend(color,WHITE,0.5).to_f32() } else { rgb }
@@ -494,4 +495,23 @@ test "theme compiler bounds expanded layers and material families" {
     let t = theme_table(r#"{"material":"custom","effect":"helix","layers":[{"shape":"group","repeat":12,"children":[{"shape":"ellipse"}]}]}"#)?
     let result = compile_skin(t,0)?
     assert result[111] == 2.0 && result[112] == 3.0 && result[THEME_HEADER+2] == 12.0
+}
+
+// Inspect only the layers visible at rest. The flat table includes nested
+// groups, expressions, paths and mesh coordinates in each subtree.
+fn layers_use_clock(t: Vec<ThemeField>, layers: u64) -> bool {
+    if layers == 0 { return false }
+    for i in layers+1..t[layers].end {
+        if t[i].key != "source" { continue }
+        if t[i].text == "time" || t[i].text == "session" || t[i].text == "stageTime" {
+            return true
+        }
+    }
+    false
+}
+
+fn idle_uses_clock(t: Vec<ThemeField>, obj: u64) -> bool {
+    if layers_use_clock(t,prop(t,obj,"layers")) { return true }
+    let animations = prop(t,obj,"animations")
+    animations != 0 && layers_use_clock(t,prop(t,animations,"idle"))
 }

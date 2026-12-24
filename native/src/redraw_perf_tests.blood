@@ -1,0 +1,298 @@
+namespace goccia_audio
+
+priv fn setup_skin_surface(raw: str, mini: bool) -> (Vec<f32>, Vec<f32>) fails { std.Malformed } {
+    let code = compile_skin(theme_table(raw)?, 0)?
+    let s = Vec.filled<f32>(6900, 0.0)
+    let _ = theme_host(CONFIGURE_SKIN, mut s, mut code)
+    s[MINI] = if mini { 1.0 } else { 0.0 }
+    s[W] = if mini { 280.0 } else { 390.0 }
+    s[H] = if mini { BASE_BUBBLE } else { 240.0 }
+    s[MOVING] = 1.0
+    initialise(mut s)
+    (code, s)
+}
+
+priv fn step_frame(mut s: [f32], mut out: [f32], dt: f32) -> i32 {
+    s[TIME] += dt
+    if s[TIME] >= 60000.0 { s[TIME] -= 60000.0 }
+    draw_surface(mut s, mut out)
+}
+
+priv fn settle_idle_frames(mut s: [f32], mut out: [f32], count: u64, dt: f32) {
+    for i in 0..count {
+        let _ = step_frame(mut s, mut out, dt)
+    }
+}
+
+priv fn step_transition(mut s: [f32], dt: f32) {
+    s[TIME] += dt
+    if s[TIME] >= 60000.0 { s[TIME] -= 60000.0 }
+    frame_clock(mut s)
+    s[LEVEL] = unit(s[LEVEL]*setting(s, VOICE_GAIN, 1.0))
+    transition(mut s)
+}
+
+test "resting Ruby throttles to 32 ms and keeps 0 ms while active or transitioning" {
+    let raw = r#"{"material":"blood","effect":"rain","openMs":120,"closeMs":120}"#
+    let out = Vec.filled<f32>(12000, 0.0)
+    for mini in [false, true] {
+        let (_, s) = setup_skin_surface(raw, mini)?
+        assert s[ART] == 3.0 && s[CUSTOM] == 0.0
+        // First frame (COLOR_AGE = 60 < 260) is still warming up at 0 ms.
+        assert step_frame(mut s, mut out, 60.0) > 0 && s[REDRAW] == 0.0
+        // Once COLOR_AGE >= 260 and resting, Ruby throttles to 32 ms.
+        for i in 0..4 { step_transition(mut s, 60.0) }
+        assert step_frame(mut s, mut out, 60.0) > 0 && s[REDRAW] == 32.0
+        // Pressing drops REDRAW back to 0 ms.
+        s[PRESSED] = 1.0
+        step_transition(mut s, 16.0)
+        assert s[REDRAW] == 0.0
+        s[PRESSED] = 0.0
+        // Opening and listening run at full VSync (0 ms).
+        s[STAGE] = LISTENING
+        s[LEVEL] = 0.5
+        step_transition(mut s, 60.0)
+        assert s[REDRAW] == 0.0
+        for i in 0..2 { step_transition(mut s, 60.0) }
+        assert s[OPEN] == 1.0 && s[REDRAW] == 0.0
+        // Decoding runs at 0 ms.
+        s[STAGE] = DECODING
+        s[LEVEL] = 0.0
+        step_transition(mut s, 16.0)
+        assert s[REDRAW] == 0.0
+        // Closing runs at 0 ms until OPEN reaches 0 and resting resumes.
+        s[STAGE] = IDLE
+        step_transition(mut s, 16.0)
+        assert s[OPEN] > 0.0 && s[REDRAW] == 0.0
+        for i in 0..4 { step_transition(mut s, 60.0) }
+        assert step_frame(mut s, mut out, 60.0) > 0 && s[OPEN] == 0.0 && s[REDRAW] == 32.0
+    }
+}
+
+test "static custom theme stops idle redraws once settled and wakes on transitions" {
+    let raw = r##"{"material":"custom","effect":"none","openMs":240,"closeMs":240,"releaseMs":200,"layers":[{"shape":"ellipse","width":80,"height":80,"color":"#759fff","scaleX":{"source":"open","values":[0.7,1.0]},"scaleY":{"source":"open","values":[0.7,1.0]}}],"animations":{"listening":[{"shape":"group","children":[{"shape":"glow","color":"#759fff","width":60,"height":60,"opacity":{"source":"time","periodMs":1500,"values":[0.2,0.8,0.2]}}]}],"decode":[{"shape":"ellipse","width":40,"height":40,"rotation":{"source":"stageTime","periodMs":1200,"values":[0,360]}}],"release":[{"shape":"ellipse","width":90,"height":90,"opacity":{"source":"progress","values":[0.8,0.0]}}]}}"##
+    let out = Vec.filled<f32>(12000, 0.0)
+    for mini in [false, true] {
+        let (code, s) = setup_skin_surface(raw, mini)?
+        assert code[CUSTOM] == CUSTOM_STATIC && s[CUSTOM] == CUSTOM_STATIC
+        // Color settle phase (< 260 ms) runs at 0 ms.
+        assert step_frame(mut s, mut out, 60.0) > 0 && s[REDRAW] == 0.0
+        // Once resting and settled, static custom theme stops redrawing (-1.0).
+        settle_idle_frames(mut s, mut out, 5, 60.0)
+        assert s[REDRAW] == -1.0
+        // Pressing wakes redraws to 0 ms, then settles back to -1.0 after release.
+        s[PRESSED] = 1.0
+        assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == 0.0
+        s[PRESSED] = 0.0
+        assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == 0.0
+        settle_idle_frames(mut s, mut out, 20, 60.0)
+        assert s[REDRAW] == -1.0
+        // Active recording + voice + decode + release stays alive until every channel settles.
+        s[STAGE] = LISTENING
+        s[LEVEL] = 0.6
+        settle_idle_frames(mut s, mut out, 20, 16.0)
+        assert s[OPEN] == 1.0 && s[REDRAW] == 0.0
+        s[STAGE] = DECODING
+        s[LEVEL] = 0.0
+        settle_idle_frames(mut s, mut out, 5, 16.0)
+        assert s[REDRAW] == 0.0
+        s[STAGE] = IDLE
+        // While closing (OPEN > 0), REDRAW == 0.0.
+        assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == 0.0
+        // Advance just past closeMs so OPEN == 0, while meter / voice / fade are still draining.
+        settle_idle_frames(mut s, mut out, 5, 60.0)
+        assert s[OPEN] == 0.0
+        if !idle_settled(s) { assert s[REDRAW] == 32.0 }
+        // Advance until all decaying channels and meter history drain completely.
+        settle_idle_frames(mut s, mut out, 35, 60.0)
+        assert idle_settled(s) && s[REDRAW] == -1.0
+    }
+}
+
+test "first stopped frame hides amplified decode opacity" {
+    let raw = r#"{"material":"custom","effect":"none","decodeMs":500,"layers":[{"shape":"ellipse","opacity":{"source":"decode","smooth":false,"values":[0,2000]}}]}"#
+    let out = Vec.filled<f32>(12000,0.0)
+    for mini in [false,true] {
+        let (code,s) = setup_skin_surface(raw,mini)?
+        s[STAGE] = DECODING
+        settle_idle_frames(mut s,mut out,30,60.0)
+        assert render_theme(code,mut s) > THEME_HEADER.to_i32()
+        s[STAGE] = IDLE
+        for i in 0..160 {
+            let _ = step_frame(mut s,mut out,32.0)
+            if s[REDRAW] < 0.0 { break }
+        }
+        assert s[REDRAW] == -1.0
+        assert render_theme(code,mut s) == THEME_HEADER.to_i32()
+    }
+}
+
+test "static custom theme does not freeze while any decaying channel is still active" {
+    let raw = r##"{"material":"custom","effect":"none","layers":[{"shape":"ellipse","width":64,"height":64,"color":"#ffffff"}]}"##
+    let out = Vec.filled<f32>(12000, 0.0)
+    let (_, s) = setup_skin_surface(raw, false)?
+    settle_idle_frames(mut s, mut out, 6, 60.0)
+    assert s[REDRAW] == -1.0
+
+    s[PRESS] = 0.99999
+    s[VOICE] = 0.0005
+    s[ALERT] = 0.0005
+    s[90] = 0.0005
+    assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == -1.0
+    assert s[PRESS] == 1.0 && s[VOICE] == 0.0 && s[ALERT] == 0.0
+    for i in 64..91 { assert s[i] == 0.0 }
+
+    // VOICE decay
+    s[VOICE] = 0.2
+    assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == 32.0
+    settle_idle_frames(mut s, mut out, 20, 60.0)
+    assert s[REDRAW] == -1.0
+
+    // FADE decay
+    s[FADE] = 0.2
+    assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == 32.0
+    settle_idle_frames(mut s, mut out, 20, 60.0)
+    assert s[REDRAW] == -1.0
+
+    // ALERT decay
+    s[ALERT] = 0.2
+    assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == 32.0
+    settle_idle_frames(mut s, mut out, 20, 60.0)
+    assert s[REDRAW] == -1.0
+
+    // LISTEN_MIX decay
+    s[LISTEN_MIX] = 0.5
+    assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == 32.0
+    settle_idle_frames(mut s, mut out, 10, 60.0)
+    assert s[REDRAW] == -1.0
+
+    // RELEASE_ACTIVE countdown
+    s[RELEASE_MS] = 300.0
+    s[RELEASE_AGE] = 0.0
+    s[RELEASE_ACTIVE] = 1.0
+    assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == 32.0
+    settle_idle_frames(mut s, mut out, 10, 60.0)
+    assert s[REDRAW] == -1.0
+
+    // Meter history drain (slots 64..91)
+    s[64] = 0.5
+    assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == 32.0
+    settle_idle_frames(mut s, mut out, 35, 60.0)
+    assert s[REDRAW] == -1.0
+}
+
+test "animated custom themes keep 32 ms idle redraw across all clock sources and layer shapes" {
+    let cases = [
+        // time on top-level layer property
+        r#"{"material":"custom","effect":"none","layers":[{"shape":"ellipse","width":60,"height":60,"opacity":{"source":"time","periodMs":2000,"values":[0.3,1.0,0.3]}}]}"#,
+        // session inside nested op on top-level group child
+        r#"{"material":"custom","effect":"none","layers":[{"shape":"group","children":[{"shape":"rect","width":50,"height":50,"rotation":{"op":"add","args":[10,{"source":"session","periodMs":3000,"values":[0,360]}]}}]}]}"#,
+        // stageTime on animations.idle nested group child
+        r#"{"material":"custom","effect":"none","animations":{"idle":[{"shape":"group","children":[{"shape":"glow","width":40,"height":40,"opacity":{"source":"stageTime","periodMs":2500,"values":[0.2,0.8,0.2]}}]}]}}"#,
+        // time inside path command coordinate
+        r#"{"material":"custom","effect":"none","layers":[{"shape":"path","commands":[["M",0,0],["L",{"source":"time","periodMs":2000,"values":[-10,10,-10]},20]]}]}"#,
+        // time inside 3D mesh rotation parameter
+        r#"{"material":"custom","effect":"none","layers":[{"shape":"mesh","model":{"rotateY":{"source":"time","periodMs":4000,"values":[-15,15,-15]},"vertices":[[0,-10,0],[-10,10,0],[10,10,0]],"faces":[[0,1,2]]}}]}"#,
+        // time inside 3D mesh vertex coordinate
+        r#"{"material":"custom","effect":"none","layers":[{"shape":"mesh","model":{"vertices":[[0,-10,0],[-10,10,0],[{"source":"time","periodMs":2000,"values":[8,12,8]},10,0]],"faces":[[0,1,2]]}}]}"#
+    ]
+    let out = Vec.filled<f32>(12000, 0.0)
+    for raw in cases {
+        let (code, s) = setup_skin_surface(raw, false)?
+        assert code[CUSTOM] == 1.0 && s[CUSTOM] == 1.0
+        settle_idle_frames(mut s, mut out, 6, 60.0)
+        assert s[REDRAW] == 32.0
+    }
+}
+
+test "static custom theme preserves mixed effect rendering when open and restart_preview keeps static flag" {
+    let raw = r#"{"material":"custom","effect":"mercury","openMs":120,"closeMs":120,"layers":[{"shape":"ellipse","width":60,"height":60}]}"#
+    let out = Vec.filled<f32>(12000, 0.0)
+    let (code, s) = setup_skin_surface(raw, false)?
+    assert code[CUSTOM] == CUSTOM_STATIC && s[CUSTOM] == CUSTOM_STATIC
+    settle_idle_frames(mut s, mut out, 6, 60.0)
+    assert s[REDRAW] == -1.0
+    // Open the surface: mercury effect must emit commands (waveform.blood uses s[CUSTOM] != 0.0).
+    s[STAGE] = LISTENING
+    s[LEVEL] = 0.5
+    settle_idle_frames(mut s, mut out, 10, 20.0)
+    assert s[OPEN] == 1.0 && s[REDRAW] == 0.0
+    let count = step_frame(mut s, mut out, 16.0)
+    assert count > 20
+    // restart_preview preserves CUSTOM_STATIC.
+    restart_preview(mut s)
+    assert s[CUSTOM] == CUSTOM_STATIC
+}
+
+pub fn bench_idle_ruby_frame(mut b: std.perf.Bencher) -> u64 {
+    let raw = r#"{"material":"blood","effect":"rain","openMs":300,"closeMs":300}"#
+    let s = Vec.filled<f32>(6900, 0.0)
+    let out = Vec.filled<f32>(12000, 0.0)
+    let code = try { compile_skin(theme_table(raw)?, 0)? } catch { _ => Vec.filled<f32>(128, 0.0) }
+    let _ = theme_host(CONFIGURE_SKIN, mut s, mut code)
+    s[W] = 390.0
+    s[H] = 240.0
+    s[MOVING] = 1.0
+    initialise(mut s)
+    settle_idle_frames(mut s, mut out, 6, 60.0)
+    let acc: u64 = 0
+    while b.step() {
+        let n = step_frame(mut s, mut out, 32.0)
+        acc = acc.wrapping_add(n.to_u64() + s[REDRAW].to_u64())
+    }
+    acc
+}
+
+pub fn bench_idle_static_custom_frame(mut b: std.perf.Bencher) -> u64 {
+    let raw = r##"{"material":"custom","effect":"none","layers":[{"shape":"ellipse","width":80,"height":80,"color":"#759fff"}]}"##
+    let s = Vec.filled<f32>(6900, 0.0)
+    let out = Vec.filled<f32>(12000, 0.0)
+    let code = try { compile_skin(theme_table(raw)?, 0)? } catch { _ => Vec.filled<f32>(128, 0.0) }
+    let _ = theme_host(CONFIGURE_SKIN, mut s, mut code)
+    s[W] = 390.0
+    s[H] = 240.0
+    s[MOVING] = 1.0
+    initialise(mut s)
+    settle_idle_frames(mut s, mut out, 6, 60.0)
+    let acc: u64 = 0
+    while b.step() {
+        let n = step_frame(mut s, mut out, 32.0)
+        let redraw_stopped: u64 = if s[REDRAW] < 0.0 { 1 } else { 0 }
+        acc = acc.wrapping_add(n.to_u64() + redraw_stopped)
+    }
+    acc
+}
+
+pub fn bench_idle_animated_custom_frame(mut b: std.perf.Bencher) -> u64 {
+    let raw = r##"{"material":"custom","effect":"none","layers":[{"shape":"group","children":[{"shape":"ellipse","width":80,"height":80,"color":"#c4a4ff","opacity":{"source":"time","periodMs":3200,"values":[0.4,1.0,0.4]}}]}]}"##
+    let s = Vec.filled<f32>(6900, 0.0)
+    let out = Vec.filled<f32>(12000, 0.0)
+    let frame_buf = Vec.filled<f32>(512, 0.0)
+    let code = try { compile_skin(theme_table(raw)?, 0)? } catch { _ => Vec.filled<f32>(128, 0.0) }
+    let _ = theme_host(CONFIGURE_SKIN, mut s, mut code)
+    s[W] = 390.0
+    s[H] = 240.0
+    s[MOVING] = 1.0
+    initialise(mut s)
+    settle_idle_frames(mut s, mut out, 6, 60.0)
+    let acc: u64 = 0
+    while b.step() {
+        let n = step_frame(mut s, mut out, 32.0)
+        for i in 0..128 { frame_buf[i] = s[i] }
+        let end = render_theme(code, mut frame_buf)
+        acc = acc.wrapping_add(n.to_u64() + end.to_u64() + s[REDRAW].to_u64())
+    }
+    acc
+}
+
+pub fn bench_compile_static_vs_animated_skin(mut b: std.perf.Bencher) -> u64 {
+    let static_raw = r##"{"material":"custom","effect":"none","layers":[{"shape":"ellipse","width":80,"height":80,"color":"#759fff"}],"animations":{"listening":[{"shape":"glow","width":90,"height":90,"opacity":{"source":"time","periodMs":1600,"values":[0.2,0.9,0.2]}}]}}"##
+    let anim_raw = r##"{"material":"custom","effect":"none","layers":[{"shape":"ellipse","width":80,"height":80,"color":"#c4a4ff","opacity":{"source":"time","periodMs":3200,"values":[0.4,1.0,0.4]}}]}"##
+    let acc: u64 = 0
+    while b.step() {
+        let a = try { compile_skin(theme_table(static_raw)?, 0)?[CUSTOM].to_u64() } catch { _ => 0 }
+        let c = try { compile_skin(theme_table(anim_raw)?, 0)?[CUSTOM].to_u64() } catch { _ => 0 }
+        acc = acc.wrapping_add(a + c)
+    }
+    acc
+}
