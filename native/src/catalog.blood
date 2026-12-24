@@ -74,98 +74,70 @@ fn catalog(raw: str, own_id: str, mut bytes: std.bytes.Bytes) {
     }
 }
 
-fn selection_set(raw: Vec<view str>) -> std.Set<str> {
-    let selected = std.Set.new<str>()
-    for i in 1..raw.len() {
-        if raw[i].is_empty() { continue }
-        let _ = selected.insert(raw[i].to_owned())
-    }
-    selected
-}
-
-fn append_search_row(fields: Vec<view str>, i: u64, chosen: std.Set<str>,
-                     has_chosen: bool, mut bytes: std.bytes.Bytes) {
-    let package = fields[4*i+1]
-    bytes.push_str(package)
-    bytes.push_byte(0)
-    bytes.push_str(fields[4*i])
-    bytes.push_byte(0)
-    if has_chosen && chosen.contains(package) { bytes.push_byte('1') }
-    else { bytes.push_byte('0') }
-    bytes.push_byte(0)
-}
-
-fn append_search_bucket(fields: Vec<view str>, links: Vec<u64>, head: u64,
-                        end: u64, chosen: std.Set<str>, has_chosen: bool,
-                        mut bytes: std.bytes.Bytes) {
-    let i = head
-    while i < end {
-        append_search_row(fields,i,chosen,has_chosen,mut bytes)
-        i = links[i]
-    }
-}
-
 // Search indexed keys. Return only the visible rows with their selection
 // state so the UI can always refer to the displayed order by row number.
+@inline(always)
 fn search_apps(raw: str, term: str, mut bytes: std.bytes.Bytes) {
     let request = term.split_views("\0")
-    let chosen = selection_set(request)
-    let has_chosen = !chosen.is_empty()
     let query = searchable(request[0])
+    let chosen = std.Set.new<view str>()
+    let first = true
+    for item in move request {
+        if first {
+            first = false
+            continue
+        }
+        if item.is_empty() { continue }
+        let _ = chosen.insert(move item)
+    }
+    let has_chosen = !chosen.is_empty()
     let fields = raw.split_views("\0")
     let count = fields.len()/4
     if query.is_empty() {
         if count > 0 { bytes.reserve(std.num.min(raw.len(),65536)) }
         for i in 0..count {
-            append_search_row(fields,i,chosen,has_chosen,mut bytes)
+            let package = fields[4*i+1]
+            bytes.push_str(package)
+            bytes.push_byte(0)
+            bytes.push_str(fields[4*i])
+            bytes.push_byte(0)
+            if has_chosen && chosen.contains(package) { bytes.push_byte('1') }
+            else { bytes.push_byte('0') }
+            bytes.push_byte(0)
         }
         return
     }
     let multi = std.text.find_byte_in(query,0,query.len(),' ') < query.len()
     let terms: Vec<view str> = if multi { query.split_views(" ") } else { [] }
-    // Stable per-score buckets as intrusive linked lists over one row-indexed
-    // link array: one scoring pass and count*8 temporary storage plus 10 indices.
-    let links = Vec.with_capacity<u64>(count)
-    let head0 = count
-    let tail0 = count
-    let head1 = count
-    let tail1 = count
-    let head2 = count
-    let tail2 = count
-    let head3 = count
-    let tail3 = count
-    let head4 = count
-    let tail4 = count
+    // Stable per-score matches packed as (score, row) in one count-bounded array:
+    // one scoring pass, then emit each present score bucket in encounter order.
+    let matches = Vec.with_capacity<u64>(count)
+    let buckets: u32 = 0
     for i in 0..count {
-        links.push(0)
-        let score = relevance(fields[4*i+2],fields[4*i+3],query,terms)
-        if score == 0 {
-            if head0 == count { head0 = i } else { links[tail0] = i }
-            tail0 = i
-        } else if score == 1 {
-            if head1 == count { head1 = i } else { links[tail1] = i }
-            tail1 = i
-        } else if score == 2 {
-            if head2 == count { head2 = i } else { links[tail2] = i }
-            tail2 = i
-        } else if score == 3 {
-            if head3 == count { head3 = i } else { links[tail3] = i }
-            tail3 = i
-        } else if score == 4 {
-            if head4 == count { head4 = i } else { links[tail4] = i }
-            tail4 = i
+        let title = fields[4*i+2]
+        let id = fields[4*i+3]
+        let score = relevance(title,id,query,terms)
+        if score < 5 {
+            matches.push((score << 56) | i)
+            buckets = buckets | (1u32 << score.to_u32())
         }
     }
-    if tail0 < count { links[tail0] = count }
-    if tail1 < count { links[tail1] = count }
-    if tail2 < count { links[tail2] = count }
-    if tail3 < count { links[tail3] = count }
-    if tail4 < count { links[tail4] = count }
-    append_search_bucket(fields,links,head0,count,chosen,has_chosen,mut bytes)
-    append_search_bucket(fields,links,head1,count,chosen,has_chosen,mut bytes)
-    append_search_bucket(fields,links,head2,count,chosen,has_chosen,mut bytes)
-    append_search_bucket(fields,links,head3,count,chosen,has_chosen,mut bytes)
-    append_search_bucket(fields,links,head4,count,chosen,has_chosen,mut bytes)
+    let mask: u64 = (1u64 << 56) - 1
+    for score in 0..5 {
+        if (buckets & (1u32 << score.to_u32())) == 0 { continue }
+        for entry in matches {
+            if (entry >> 56) != score { continue }
+            let i = entry & mask
+            let package = fields[4*i+1]
+            bytes.push_str(package)
+            bytes.push_byte(0)
+            bytes.push_str(fields[4*i])
+            bytes.push_byte(0)
+            if has_chosen && chosen.contains(package) { bytes.push_byte('1') }
+            else { bytes.push_byte('0') }
+            bytes.push_byte(0)
+        }
+    }
 }
 
 fn toggle_package(raw: str, id: str, mode: i32, mut bytes: std.bytes.Bytes) {
