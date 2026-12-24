@@ -29,3 +29,5 @@ Per il riconoscimento vocale Bloodlet usa esclusivamente la libreria originale d
 L’audio è elaborato in memoria sul telefono. **Salva cronologia** conserva le ultime 50 trascrizioni. Per eliminare quelle esistenti usa **Svuota cronologia**. Gli appunti di Android sono separati.
 
 Scorri sulla goccia per cambiare tema. In **Temi → Modifica** puoi personalizzare le due anteprime, una per l’app e una per la goccia flottante, ed esportare il risultato come file `.goccia`.
+
+Per creare un tema con un assistente di programmazione, apri la repo e chiedigli di usare la [skill `goccia-theme`](../.agents/skills/goccia-theme/SKILL.md). Include la [guida al formato](../.agents/skills/goccia-theme/references/formato.md), tre esempi e un validatore in Blood. Ad esempio: «Crea un tema `.goccia` con petali che si aprono mentre parlo e una piccola lente di vetro sopra la tastiera». Importa il file da **Temi → Importa .goccia**.

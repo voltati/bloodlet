@@ -1,0 +1,41 @@
+namespace goccia_audio
+
+// Build alongside the Android core sources. Check both surfaces before
+// publishing a compact copy, even when only one surface was edited.
+fn validate_document(raw: str) -> str fails { std.Malformed } {
+    let fields = theme_table(raw)?
+    valid_pack(fields)?
+    for key in ["home","floating"] {
+        let _ = compile_skin(fields,prop(fields,0,key))?
+    }
+    let compact = std.bytes.Bytes.new()
+    theme_compact(raw,mut compact)
+    std.text.from_utf8_lossy(compact)
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if !((args.len() == 2 && args[0] == "check") ||
+         (args.len() == 3 && args[0] == "pack" && args[2].ends_with(".goccia"))) {
+        std.sys.Stdio.eprintln("tema check FILE | tema pack INPUT OUTPUT.goccia")
+        return 2
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(args[1],65536)?
+    let compact = try {
+        validate_document(bytes.to_str()?)?
+    } catch {
+        std.Malformed { at } => {
+            std.sys.Stdio.eprintln("${args[1]}: tema non valido (byte $at)")
+            return 1
+        }
+    }
+    if args[0] == "pack" {
+        if std.sys.Fs.exists(args[2])? {
+            std.sys.Stdio.eprintln("Destinazione già esistente: ${args[2]}")
+            return 1
+        }
+        std.sys.Fs.write_atomic(args[2],std.bytes.of_str(compact))?
+    }
+    std.sys.Stdio.eprintln("OK: ${args[1]} (home, floating)")
+    0
+}

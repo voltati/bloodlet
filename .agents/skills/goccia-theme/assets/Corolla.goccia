@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "name": "Corolla",
+  "home": {
+    "material":"custom", "effect":"none", "accent":"#7ef6da",
+    "openMs":620,"closeMs":540,"curve":"smooth","voiceMs":108,
+    "layers":[
+      {"shape":"glow","width":315,"height":186,"color":"#205f94","opacity":0.55},
+      {"shape":"rect","radius":58,"width":{"source":"open","values":[88,296]},"height":{"source":"open","values":[88,66]},
+       "gradient":{"type":"linear","coords":[-100,-40,100,32],"colors":["#061e32","#0a132e","#211449"]}},
+      {"shape":"rect","radius":58,"stroke":1,"width":{"source":"open","values":[88,296]},"height":{"source":"open","values":[88,66]},
+       "gradient":{"type":"linear","coords":[-120,0,120,0],"colors":["#54d5fd","#18293e","#b1a2ff"]}},
+      {"shape":"group","rotation":{"source":"time","periodMs":28000,"smooth":false,"values":[0,360]},
+       "scaleX":{"source":"open","values":[1,0.3]},"scaleY":{"source":"open","values":[1,0.3]},
+       "children":[
+         {"shape":"group","repeat":18,"stagger":0.11111,"rotation":{"source":"index","smooth":false,"values":[0,340]},
+          "scaleY":{"op":"add","args":[{"source":"time","periodMs":4800,"values":[0.83,1.04,0.83]},{"source":"voice","values":[0,0.18]}]},
+          "children":[
+            {"shape":"path","blend":"screen",
+             "gradient":{"type":"linear","coords":[0,-85,0,0],"colors":["#ee78ffe0","#8d15749b","#421d2c80","#ec8950ff"]},
+             "commands":[["M",0,-9],["C",-26,-34,-10,-68,12,-82],["C",29,-47,13,-21,0,-9],["Z"]]},
+            {"shape":"path","stroke":0.8,"color":"#aefff7","opacity":0.68,
+             "commands":[["M",0,-9],["C",-26,-34,-10,-68,12,-82],["Q",{"source":"voice","values":[24,34]},-43,0,-9]]},
+            {"shape":"ellipse","x":12,"y":-82,"width":2.5,"height":2.5,"color":"#ffffff"}
+          ]}
+       ]},
+      {"shape":"group","repeat":2,"scaleX":{"source":"index","values":[-1,1]},"opacity":{"source":"listening","values":[0,1]},"children":[
+        {"shape":"ellipse","repeat":9,"stagger":-0.09,"x":{"source":"index","smooth":false,"values":[32,88]},
+         "y":{"op":"mul","args":[{"source":"history","values":[3,14]},{"source":"time","periodMs":2300,"values":[-1,1,-1]}]},
+         "width":4,"height":{"source":"history","values":[4,12]},"color":"#b9fff6"}
+      ]},
+      {"shape":"ellipse","width":32,"height":32,"gradient":{"type":"radial","coords":[-4,-6,24],"colors":["#eefeff","#37dac7","#115273","#050c20"]}},
+      {"shape":"ellipse","width":44,"height":44,"stroke":2,"opacity":{"source":"decode","values":[0,1]},"rotation":{"source":"time","periodMs":1250,"smooth":false,"values":[0,360]},"gradient":{"type":"sweep","coords":[0,0],"colors":["#007ef6da","#7ef6da"]}},
+      {"shape":"ellipse","width":44,"height":44,"color":"#40071b","opacity":{"source":"cancel","values":[0,1]}}
+    ]
+  },
+  "floating": {
+    "material":"custom","effect":"prism","accent":"#7ef6da","openMs":420,"closeMs":380,
+    "layers":[
+      {"shape":"rect","radius":29,"width":{"source":"open","values":[58,260]},"height":58,"color":"#081528"},
+      {"shape":"rect","radius":29,"width":{"source":"open","values":[58,260]},"height":58,"stroke":1.3},
+      {"shape":"group","repeat":10,"stagger":0.2,"opacity":{"source":"idle","values":[0,1]},
+       "rotation":{"op":"add","args":[{"source":"index","values":[0,324],"smooth":false},{"source":"time","periodMs":18000,"smooth":false,"values":[0,360]}]},
+       "children":[{"shape":"path","blend":"screen","gradient":{"type":"linear","coords":[0,-25,0,-4],"colors":["#88fff5","#2531b6","#cbaaef"]},
+         "commands":[["M",0,-3],["Q",-11,-14,3,{"source":"time","periodMs":4200,"values":[-24,-19,-24]}],["Q",11,-12,0,-3],["Z"]]}]},
+      {"shape":"ellipse","width":10,"height":10,"color":"#ebfffb","opacity":{"source":"idle","values":[0,1]}}
+    ]
+  }
+}

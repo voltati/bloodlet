@@ -77,6 +77,8 @@ Bloodlet uses the original sherpa-onnx library for all speech recognition. The s
 
 Swipe across the drop to switch between nine themes. Tap **Themes → Edit** to preview and tune the home and floating versions independently. The editor simulates speech without turning on the microphone. Export a theme as a self-contained `.goccia` file or try [Ametista](native/res/raw/ametista.goccia), [Eclissi](native/res/raw/eclissi.goccia) or [Aurora](native/res/raw/aurora.goccia).
 
+To create a theme with a coding assistant, open this repository and ask it to use [the `goccia-theme` skill](.agents/skills/goccia-theme/SKILL.md). It includes a [format guide](.agents/skills/goccia-theme/references/formato.md), three examples and a Blood validator. Try: “Create a `.goccia` theme with petals that open as I speak and a small glass lens above the keyboard.”
+
 Bloodlet processes microphone audio in memory. It does not save recordings. **Save history** keeps the last 50 transcripts in private app storage, excluded from Android backup. Turning it off stops future saves. **Clear history** removes existing entries after confirmation. The Android clipboard and apps receiving your text have their own retention policies.
 
 ## Build from source
