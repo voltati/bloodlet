@@ -154,12 +154,15 @@ fn theme_keys(t: Vec<ThemeField>, obj: u64, accepted: str) fails { std.Malformed
     }
 }
 
-fn theme_choice(t: Vec<ThemeField>, obj: u64, name: str, options: str, fallback: i32) -> i32 fails { std.Malformed } {
-    let i = prop(t,obj,name)
+fn theme_choice_at(t: Vec<ThemeField>, i: u64, options: str, fallback: i32) -> i32 fails { std.Malformed } {
     if i == 0 && fallback >= 0 { return fallback }
     let id = choice_id(options,t[i].text)
     theme_check(t[i].kind == 2 && id >= 0,t[i].start_byte)?
     id
+}
+
+fn theme_choice(t: Vec<ThemeField>, obj: u64, name: str, options: str, fallback: i32) -> i32 fails { std.Malformed } {
+    theme_choice_at(t,prop(t,obj,name),options,fallback)?
 }
 
 fn theme_num(t: Vec<ThemeField>, i: u64, low: f32, high: f32) -> f32 fails { std.Malformed } {
@@ -168,17 +171,23 @@ fn theme_num(t: Vec<ThemeField>, i: u64, low: f32, high: f32) -> f32 fails { std
     v
 }
 
-fn theme_option(t: Vec<ThemeField>, obj: u64, name: str, fallback: f32, low: f32, high: f32) -> f32 fails { std.Malformed } {
-    let i = prop(t,obj,name)
+fn theme_option_at(t: Vec<ThemeField>, i: u64, fallback: f32, low: f32, high: f32) -> f32 fails { std.Malformed } {
     if i == 0 { return fallback }
     theme_num(t,i,low,high)?
 }
 
-fn theme_bool(t: Vec<ThemeField>, obj: u64, name: str, fallback: f32) -> f32 fails { std.Malformed } {
-    let i = prop(t,obj,name)
+fn theme_option(t: Vec<ThemeField>, obj: u64, name: str, fallback: f32, low: f32, high: f32) -> f32 fails { std.Malformed } {
+    theme_option_at(t,prop(t,obj,name),fallback,low,high)?
+}
+
+fn theme_bool_at(t: Vec<ThemeField>, i: u64, fallback: f32) -> f32 fails { std.Malformed } {
     if i == 0 { return fallback }
     theme_check(t[i].kind == 3,t[i].start_byte)?
     t[i].value
+}
+
+fn theme_bool(t: Vec<ThemeField>, obj: u64, name: str, fallback: f32) -> f32 fails { std.Malformed } {
+    theme_bool_at(t,prop(t,obj,name),fallback)?
 }
 
 fn theme_list(t: Vec<ThemeField>, i: u64, low: u64, high: u64) -> u64 fails { std.Malformed } {
@@ -187,19 +196,32 @@ fn theme_list(t: Vec<ThemeField>, i: u64, low: u64, high: u64) -> u64 fails { st
 }
 
 fn valid_pack(t: Vec<ThemeField>) fails { std.Malformed } {
-    theme_keys(t,0,"version name home floating")?
-    let version = prop(t,0,"version")
+    theme_check(t[0].kind == 4,t[0].start_byte)?
+    let version: u64 = 0
+    let name: u64 = 0
+    let home: u64 = 0
+    let floating: u64 = 0
+    let k: u64 = 1
+    while k < t[0].end {
+        match t[k].key {
+            "version" => { version = k },
+            "name" => { name = k },
+            "home" => { home = k },
+            "floating" => { floating = k },
+            _ => { fail std.Malformed { at:t[k].start_byte } }
+        }
+        k = t[k].end
+    }
     let _ = theme_num(t,version,1.0,1.0)?
     theme_check(t[version].end_byte == t[version].start_byte+1,t[version].start_byte)?
-    let i = prop(t,0,"name")
     let size: u64 = 0
-    for c in t[i].text.chars() {
-        theme_check(c >= 32 && (c < 127 || c > 159),t[i].start_byte)?
+    for c in t[name].text.chars() {
+        theme_check(c >= 32 && (c < 127 || c > 159),t[name].start_byte)?
         size += 1
         if c > 65535 { size += 1 }
     }
-    theme_check(size <= 36 && !t[i].text.trim().is_empty(),t[i].start_byte)?
-    theme_check(prop(t,0,"home") != 0 && prop(t,0,"floating") != 0,0)?
+    theme_check(size <= 36 && !t[name].text.trim().is_empty(),t[name].start_byte)?
+    theme_check(home != 0 && floating != 0,0)?
 }
 
 test "theme fields are ordered independently and decoded strictly" {
