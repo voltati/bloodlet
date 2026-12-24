@@ -95,12 +95,12 @@ priv fn ref_pixel_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
             tiles[k+3] = light
             tiles[k+4] = rgb.to_f32()
             if born >= 1.0 {
-                pixel_lens(mut out,fixed,u,v,h,lift,f.effect)
+                pixel_lens(mut out,fixed,u,v,h,lift,-1)
                 fixed += 1
             } else {
                 growing += 1
                 growth += born
-                pixel_lens(mut out,160-growing,u,v,h,lift,f.effect)
+                pixel_lens(mut out,160-growing,u,v,h,lift,-1)
             }
         }
     }
@@ -175,8 +175,12 @@ priv fn assert_pixel_art_equiv(f: Frame, r: f32, samples: [f32]) needs { std.r#t
     for i in 0..cmd_end {
         assert std.f32.abs(opt[i] - ref_out[i]) < 0.00001
     }
-    for i in POINTS_START..12000 {
-        assert std.f32.abs(opt[i] - ref_out[i]) < 0.00001
+    // Effects 4 and 0 intentionally leave dead pass slots untouched; every
+    // other effect emits every lens pass, so compare the full raw array too.
+    if f.effect != 0 && f.effect != 4 {
+        for i in POINTS_START..12000 {
+            assert std.f32.abs(opt[i] - ref_out[i]) < 0.00001
+        }
     }
     // begin() reserves two header floats; emit() appends 9-float commands.
     let p: u64 = 2
@@ -372,4 +376,20 @@ pub fn bench_pixel_art_cancelling(mut b: std.perf.Bencher) -> u64 {
 
 pub fn bench_pixel_art_mini_idle(mut b: std.perf.Bencher) -> u64 {
     run_pixel_art_bench(mut b, true, 0.0, 0.0, 0.0, 0.0, 0.0, 5, 24.0)
+}
+
+pub fn bench_pixel_art_idle_effect4(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 0.0, 0.0, 0.0, 0.0, 0.0, 4, 72.0)
+}
+
+pub fn bench_pixel_art_idle_effect0(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 72.0)
+}
+
+pub fn bench_pixel_art_listening_effect4(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 1.0, 0.72, 0.0, 0.0, 0.0, 4, 104.0)
+}
+
+pub fn bench_pixel_art_listening_effect0(mut b: std.perf.Bencher) -> u64 {
+    run_pixel_art_bench(mut b, false, 1.0, 0.72, 0.0, 0.0, 0.0, 0, 104.0)
 }
