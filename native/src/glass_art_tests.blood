@@ -1,0 +1,85 @@
+namespace goccia_audio
+
+priv fn glass_test_samples(seed: f32) -> [f32; 27] {
+    let samples: [f32; 27] = [0.0; 27]
+    for i in 0..27 {
+        samples[i] = 0.25+0.65*(0.5+0.5*std.f32.sin(i.to_f32()*0.41+seed))
+    }
+    samples
+}
+
+priv fn glass_test_frame(open: f32, effect: i32, decode: f32, cancel: f32) -> Frame {
+    Frame {
+        mini:false, width:390.0, size:194.4, cap:34.0, travel:115.0*open,
+        open, time:1.73, voice:0.62, cancel, decode, color:0x759fff,
+        height:240.0, held:0.35, effect, elapsed:2.41
+    }
+}
+
+// Compare shared-u facet points and emission order against the original
+// side-outer calculation, including zero and negative live coefficients.
+test "glass facets keep original geometry and command order across live gates" {
+    let samples = glass_test_samples(0.3)
+    let out: [f32; 12000] = [0.0; 12000]
+    let frame = glass_test_frame(0.7,4,0.15,0.0)
+    let base = glass_motion(frame)
+    let r: f32 = 96.0
+    for lv in [0.0f32,base.live,-0.25f32] {
+        let g = GlassMotion {
+            turn:base.turn, throat:base.throat, scale:base.scale, hand:base.hand,
+            drift:base.drift, swell:base.swell, live:lv, voice:base.voice
+        }
+        begin(mut out,0.0)
+        glass_facets(mut out,frame,g,r,samples)
+        let count: u64 = 21
+        assert out[0] == 2.0+count.to_f32()*27.0
+        for i in 0..count {
+            let p = 2+27*i
+            assert out[p] == 22.0
+            assert out[p+9] == 21.0
+            assert out[p+18] == 22.0
+            let a = 2.0*std.f32.PI*i.to_f32()/count.to_f32()
+            let wave = 0.5+0.5*std.f32.sin(5.0*a+3.0*frame.time+0.9*std.f32.cos(3.0*a))
+            let echo = lv*echo_at(samples,0.47+0.46*std.f32.cos(3.0*a))
+            let power = unit(0.57*wave+0.72*echo+0.39*g.voice)
+            let tip = 0.745+0.075*frame.open+0.165*power
+            let angle = a+0.5*frame.time+0.38*frame.open+0.07*wave
+            for side in 0..2 {
+                let k = GLASS_EDGE+48*i+24*side
+                let width = if side == 0 { -0.07-0.09*wave } else { 0.08+0.04*power }
+                for j in 0..6 {
+                    let t = j.to_f32()/5.0
+                    let d = r*mix(0.61,tip,t)
+                    let u = angle+t*(0.25+0.22*power)+0.05*t*t
+                    let v = u+width*(1.0-t)
+                    assert std.f32.abs(out[k+2*j]-d*std.f32.cos(u)) < 0.000001
+                    assert std.f32.abs(out[k+2*j+1]-d*std.f32.sin(u)) < 0.000001
+                    assert std.f32.abs(out[k+22-2*j]-d*std.f32.cos(v)) < 0.000001
+                    assert std.f32.abs(out[k+23-2*j]-d*std.f32.sin(v)) < 0.000001
+                }
+            }
+            let edge = GLASS_EDGE+48*count+12*i
+            for j in 0..12 {
+                assert out[edge+j] == out[GLASS_EDGE+48*i+j]
+            }
+        }
+    }
+}
+
+// With no live energy, surface echoes must not read the sample buffer.
+test "glass surface ignores samples when live is zero" {
+    let a = glass_test_samples(0.3)
+    let b = glass_test_samples(1.9)
+    let out_a: [f32; 12000] = [0.0; 12000]
+    let out_b: [f32; 12000] = [0.0; 12000]
+    let frame = glass_test_frame(0.0,4,0.0,0.0)
+    let g = glass_motion(frame)
+    assert g.live == 0.0
+    begin(mut out_a,0.0)
+    begin(mut out_b,0.0)
+    glass_surface(mut out_a,frame,g,96.0,a)
+    glass_surface(mut out_b,frame,g,96.0,b)
+    for i in 0..12000 {
+        assert out_a[i] == out_b[i]
+    }
+}
