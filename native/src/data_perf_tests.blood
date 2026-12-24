@@ -331,6 +331,30 @@ pub fn bench_data_history_50(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
+pub fn bench_data_history_insert_50(mut b: std.perf.Bencher) -> u64 {
+    let archive = fixture_history_json(50)
+    let phrase = std.bytes.of_str("Dettatura numero nuova con apostrofo e accenti è più")
+    let out = Vec.filled<u8>(32768,0)
+    let acc: u64 = 0u64
+    while b.step() {
+        let n = process_data(1,0,1709164800000,0,archive.view_of(),phrase.view_of(),mut out)
+        acc = acc.wrapping_add(n.to_u64())
+    }
+    acc
+}
+
+pub fn bench_data_history_delete_50(mut b: std.perf.Bencher) -> u64 {
+    let archive = fixture_history_json(50)
+    let empty: Vec<u8> = []
+    let out = Vec.filled<u8>(32768,0)
+    let acc: u64 = 0u64
+    while b.step() {
+        let n = process_data(2,24,0,0,archive.view_of(),empty,mut out)
+        acc = acc.wrapping_add(n.to_u64())
+    }
+    acc
+}
+
 pub fn bench_data_theme_catalog(mut b: std.perf.Bencher) -> u64 {
     let empty: Vec<u8> = []
     let out: [u8; 1024] = [0; 1024]
