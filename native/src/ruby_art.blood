@@ -2,11 +2,13 @@ namespace goccia_audio
 
 // All four maps share a UV disc. The resting and spread volumes crossfade
 // on one moving surface, with a second, independently moving specular layer.
-// Three 20x20 grids at 3600..6245; two 36x36 grids at 6520..9257 and
-// 9260..11997. finish_art repacks these before mixed effects use the tail.
-const RUBY_BODY: u64 = 6520
-const RUBY_LIGHT: u64 = 9260
-const RUBY_EDGE: u64 = 3600
+// Each grid matches finish_art's steps cap (<= 10, at most 242 floats per
+// grid): body at 3600..3842, light at 3842..4084, and up to three effect
+// grids packed densely from 4084. finish_art repacks these before mixed
+// effects use the tail.
+const RUBY_BODY: u64 = ART_START
+const RUBY_LIGHT: u64 = ART_START+242
+const RUBY_EDGE: u64 = ART_START+484
 
 // A syllable reaches different parts of the rim at slightly different
 // times. Keep the angular sampling independent of the two mesh resolutions.
@@ -27,8 +29,7 @@ fn ruby_pressure(mut wave: [f32], f: Frame, samples: [f32]) {
     wave[128] = wave[0]
 }
 
-fn ruby_surface(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
-    let n: u64 = if f.mini { 26 } else { 36 }
+fn ruby_surface(mut out: [f32], f: Frame, r: f32, samples: [f32], n: u64) {
     let t = f.time
     let idle = 1.0-f.open
     let voice = f.voice*f.open*(1.0-f.cancel)
@@ -45,7 +46,7 @@ fn ruby_surface(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
     let key_x = 0.133*std.f32.sin(2.0*t)+0.031*std.f32.sin(5.0*t)
     let key_y = 0.084*std.f32.cos(3.0*t)+voice*0.032*std.f32.sin(22.0*t)
     let wave: [f32; 129] = [0.0; 129]
-    let bend: [f32; 37] = [0.0; 37]
+    let bend: [f32; 11] = [0.0; 11]
     if f.open > 0.0 { ruby_pressure(mut wave,f,samples) }
     let pitch = 2.048/n.to_f32()
     for i in 0..=n {
@@ -123,9 +124,10 @@ fn ruby_rain(mut out: [f32], f: Frame, r: f32, samples: [f32], alpha: f32) {
 
 // Cerchi: a folded, transparent meniscus travels outwards. The high
 // frequencies in the voice move along it; older crests lose their energy.
-fn ruby_rings(mut out: [f32], f: Frame, r: f32, samples: [f32], alpha: f32) {
+fn ruby_rings(mut out: [f32], f: Frame, r: f32, samples: [f32], alpha: f32, n: u64) {
     let t = f.time
-    let n: u64 = if f.mini { 14 } else { 20 }
+    let stride = 2*(n+1)*(n+1)
+    let step = 2.048/n.to_f32()
     for j in 0..3 {
         let age = 0.61*f.elapsed+j.to_f32()/3.0
         let p = age-std.f32.floor(age)
@@ -134,11 +136,11 @@ fn ruby_rings(mut out: [f32], f: Frame, r: f32, samples: [f32], alpha: f32) {
         let turn = 0.52*std.f32.sin(3.0*t-p*3.0)
         let c = std.f32.cos(turn)
         let s = std.f32.sin(turn)
-        let start = RUBY_EDGE+j*882
+        let start = RUBY_EDGE+j*stride
         for row in 0..=n {
-            let y = (row.to_f32()/n.to_f32()-0.5)*2.048
+            let y = row.to_f32()*step-1.024
             for col in 0..=n {
-                let x = (col.to_f32()/n.to_f32()-0.5)*2.048
+                let x = col.to_f32()*step-1.024
                 let a = std.f32.atan2(y,x+0.000001)+turn
                 let echo = echo_at(samples,0.71*p+0.13+0.12*std.f32.cos(3.0*a))
                 let ripple = 0.014*std.f32.sin(4.0*a+6.0*t)+0.035*echo*std.f32.sin(8.0*a-12.0*t+6.0*p)
@@ -155,22 +157,23 @@ fn ruby_rings(mut out: [f32], f: Frame, r: f32, samples: [f32], alpha: f32) {
 
 // Orbita: two unequal streams. Each tail stays attached while the curved
 // head overtakes it. The delayed samples travel backwards down the filament.
-fn ruby_streams(mut out: [f32], f: Frame, r: f32, samples: [f32], alpha: f32) {
-    let n: u64 = if f.mini { 14 } else { 20 }
+fn ruby_streams(mut out: [f32], f: Frame, r: f32, samples: [f32], alpha: f32, n: u64) {
+    let stride = 2*(n+1)*(n+1)
+    let step = 2.048/n.to_f32()
     for j in 0..2 {
         let side = j.to_f32()
         let axis = 4.0*f.time+std.f32.PI*side+0.33*std.f32.sin(3.0*f.time+2.0*side)
         let c = std.f32.cos(axis)
         let s = std.f32.sin(axis)
-        let start = RUBY_EDGE+j*882
+        let start = RUBY_EDGE+j*stride
         for col in 0..=n {
-            let x = (col.to_f32()/n.to_f32()-0.5)*2.048
+            let x = col.to_f32()*step-1.024
             let power = mix(echo_at(samples,0.42*(1.0-x)),0.5,f.decode)
             let stretch = 0.931+0.079*power-0.041*side+0.012*f.held
             let wake = 0.064*power*std.f32.sin(6.0*x-8.0*f.time)
             let bend = 0.032*std.f32.sin(3.0*x+4.0*f.time+side)+wake
             for row in 0..=n {
-                let y = (row.to_f32()/n.to_f32()-0.5)*2.048
+                let y = row.to_f32()*step-1.024
                 let u = x*stretch+0.06*y*power
                 let v = y*(0.96-0.037*side)+bend*(1.0-x*x)
                 point_at(mut out,start+2*(row*(n+1)+col),r*(u*c-v*s),r*(u*s+v*c))
@@ -184,6 +187,14 @@ fn ruby_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
     if r <= 0.0 { return }
     let active = smooth((f.open-0.16)/0.71)*(1.0-f.cancel)
     let live = active*(1.0-f.decode)
+    let has_rain = active > 0.0 && f.effect == 0 && live > 0.001
+    let has_rings = active > 0.0 && f.effect == 1
+    let has_streams = active > 0.0 && (f.effect == 2 || (f.effect == 0 && f.decode > 0.001))
+    let pool = smooth((f.open-0.14)/0.71)
+    let grids: u64 = (if pool < 1.0 { 2 } else { 0 }) + (if pool > 0.0 { 2 } else { 0 })
+        + (if has_rings { 3 } else { 0 }) + (if has_streams { 2 } else { 0 })
+    let stamps: u64 = if has_rain { 6+2*(if f.mini { 2 } else { 4 }) } else { 0 }
+    let n = art_steps(grids,stamps)
     glow(mut out,0.06*r,0.892*r,0.74*r,0.108*r,0xff122d,0.62*(1.0-f.open))
     glow(mut out,0.04*r,0.18*r*(1.0-f.open),0.96*r,0.82*r,f.color,0.31)
     if active > 0.0 {
@@ -192,12 +203,12 @@ fn ruby_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
             let power = 0.24+0.18*f.voice+0.08*f.held
             glow(mut out,0.73*r*std.f32.cos(a),0.73*r*std.f32.sin(a),0.27*r,0.27*r,f.color,active*power)
         }
-        if f.effect == 0 && live > 0.001 { ruby_rain(mut out,f,r,samples,live) }
-        if f.effect == 1 { ruby_rings(mut out,f,r,samples,active) }
-        if f.effect == 2 || (f.effect == 0 && f.decode > 0.001) {
+        if has_rain { ruby_rain(mut out,f,r,samples,live) }
+        if has_rings { ruby_rings(mut out,f,r,samples,active,n) }
+        if has_streams {
             let opacity = if f.effect == 2 { active } else { active*f.decode }
-            ruby_streams(mut out,f,r,samples,opacity)
+            ruby_streams(mut out,f,r,samples,opacity,n)
         }
     }
-    ruby_surface(mut out,f,r,samples)
+    ruby_surface(mut out,f,r,samples,n)
 }

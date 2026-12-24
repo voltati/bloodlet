@@ -30,45 +30,140 @@ fn tile_coord(u: u64, tile: u64, steps: u64) -> u64 {
     std.num.min(u-first,steps)
 }
 
-fn map_art(mut out: [f32], src: [f32], p: u64, start: u64, steps: u64) -> u64 {
+fn art_steps(grids: u64, stamps: u64) -> u64 {
+    let steps: u64 = 40/ATLAS_SIDE
+    let cost = 2*(ATLAS_SIDE+1)*(ATLAS_SIDE+1)
+    while steps > 1 && 2*grids*(steps*ATLAS_SIDE+1)*(steps*ATLAS_SIDE+1)+cost*stamps > 7000 {
+        steps -= 1
+    }
+    steps
+}
+
+fn fill_row_edges(mut out: [f32], row_start: u64, col0: u64, col1: u64, n: u64) {
+    let lx = out[row_start+2*col0]
+    let ly = out[row_start+2*col0+1]
+    for col in 0..col0 {
+        let at = row_start+2*col
+        out[at] = lx
+        out[at+1] = ly
+    }
+    let rx = out[row_start+2*col1]
+    let ry = out[row_start+2*col1+1]
+    for col in (col1+1)..(n+1) {
+        let at = row_start+2*col
+        out[at] = rx
+        out[at+1] = ry
+    }
+}
+
+fn fill_clamped_rows(mut out: [f32], start: u64, row0: u64, row1: u64, n: u64) {
+    let row_floats = 2*(n+1)
+    let top_src = start+row0*row_floats
+    for row in 0..row0 {
+        std.slice.copy_within(mut out,start+row*row_floats,top_src,row_floats)
+    }
+    let bot_src = start+row1*row_floats
+    for row in (row1+1)..(n+1) {
+        std.slice.copy_within(mut out,start+row*row_floats,bot_src,row_floats)
+    }
+}
+
+fn map_art_at(mut out: [f32], src: [f32], origin: u64, p: u64, start: u64, steps: u64) -> u64 {
     let n = steps*ATLAS_SIDE
+    let row_floats = 2*(n+1)
     let tile = art_tile(out[p+8].to_i32())
-    let stamp = out[p].to_i32() == ART_STAMP
-    let cols = if stamp { 1 } else { out[p+1].to_u64() }
-    let base = if stamp { 0 } else { out[p+2].to_u64()-ART_START }
-    let theta = out[p+5]*std.f32.PI/180.0
-    let c = std.f32.cos(theta)
-    let s = std.f32.sin(theta)
-    let dest = start
-    for row in 0..=n {
-        let y = tile_coord(row,tile/ATLAS_SIDE,steps)
-        let j = std.num.min(cols-1,y*cols/steps)
-        let fy = (y*cols-j*steps).to_f32()/steps.to_f32()
-        let dy = (y.to_f32()-0.5)*out[p+4]
-        for col in 0..=n {
-            let x = tile_coord(col,tile%ATLAS_SIDE,steps)
-            if stamp {
-                let dx = (x.to_f32()-0.5)*out[p+3]
-                point_at(mut out,dest,out[p+1]+c*dx-s*dy,out[p+2]+s*dx+c*dy)
-            } else {
-                let i = std.num.min(cols-1,x*cols/steps)
-                let fx = (x*cols-i*steps).to_f32()/steps.to_f32()
-                let k = base+2*(j*(cols+1)+i)
-                let h = k+2*(cols+1)
-                for d in 0..2 {
-                    let a = mix(src[k+d],src[k+d+2],fx)
-                    let b = mix(src[h+d],src[h+d+2],fx)
-                    out[dest+d] = mix(a,b,fy)
-                }
+    let ty = tile/ATLAS_SIDE
+    let tx = tile%ATLAS_SIDE
+    let row0 = ty*steps
+    let row1 = row0+steps
+    let col0 = tx*steps
+    let col1 = col0+steps
+    if out[p].to_i32() == ART_STAMP {
+        let cx = out[p+1]
+        let cy = out[p+2]
+        let w = out[p+3]
+        let h = out[p+4]
+        let angle = out[p+5]
+        let c: f32 = if angle == 0.0 { 1.0 } else { std.f32.cos(angle*std.f32.PI/180.0) }
+        let s: f32 = if angle == 0.0 { 0.0 } else { std.f32.sin(angle*std.f32.PI/180.0) }
+        for y in 0..=steps {
+            let dy = (y.to_f32()-0.5)*h
+            let row_start = start+(row0+y)*row_floats
+            let sdy = s*dy
+            let cdy = c*dy
+            for x in 0..=steps {
+                let dx = (x.to_f32()-0.5)*w
+                point_at(mut out,row_start+2*(col0+x),cx+c*dx-sdy,cy+s*dx+cdy)
             }
-            dest += 2
+            fill_row_edges(mut out,row_start,col0,col1,n)
+        }
+    } else {
+        let cols = out[p+1].to_u64()
+        let base = out[p+2].to_u64()-origin
+        let stride = 2*(cols+1)
+        if cols == steps {
+            for y in 0..=steps {
+                let row_start = start+(row0+y)*row_floats
+                let dst = row_start+2*col0
+                let src_row = base+y*stride
+                let _ = std.slice.copy_from(mut out[dst..dst+stride],src[src_row..src_row+stride])
+                fill_row_edges(mut out,row_start,col0,col1,n)
+            }
+        } else {
+            let inv = steps.to_f32()
+            for y in 0..=steps {
+                let j = std.num.min(cols-1,y*cols/steps)
+                let fy = (y*cols-j*steps).to_f32()/inv
+                let row_start = start+(row0+y)*row_floats
+                let row_k = base+j*stride
+                let row_h = row_k+stride
+                for x in 0..=steps {
+                    let i = std.num.min(cols-1,x*cols/steps)
+                    let fx = (x*cols-i*steps).to_f32()/inv
+                    let k = row_k+2*i
+                    let h = row_h+2*i
+                    let ax = mix(src[k],src[k+2],fx)
+                    let bx = mix(src[h],src[h+2],fx)
+                    let ay = mix(src[k+1],src[k+3],fx)
+                    let by = mix(src[h+1],src[h+3],fx)
+                    let at = row_start+2*(col0+x)
+                    out[at] = mix(ax,bx,fy)
+                    out[at+1] = mix(ay,by,fy)
+                }
+                fill_row_edges(mut out,row_start,col0,col1,n)
+            }
         }
     }
+    fill_clamped_rows(mut out,start,row0,row1,n)
     out[p] = 8.0
     out[p+1] = n.to_f32()
     out[p+2] = start.to_f32()
     out[p+5] = 0.0
-    dest
+    start+(n+1)*row_floats
+}
+
+fn map_art(mut out: [f32], src: [f32], p: u64, start: u64, steps: u64) -> u64 {
+    map_art_at(mut out,src,ART_START,p,start,steps)
+}
+
+fn finish_art_with(mut out: [f32], src: [f32], origin: u64, limit: u64, steps: u64) {
+    let p: u64 = 2
+    let start = ART_START
+    while p < limit {
+        let op = out[p].to_i32()
+        if op == ART_GRID || op == ART_STAMP {
+            let count: u64 = if op == ART_STAMP { 1 } else { std.num.min(steps,out[p+1].to_u64()) }
+            start = map_art_at(mut out,src,origin,p,start,count)
+        }
+        p += 9
+    }
+}
+
+@cold
+fn finish_art_large(mut out: [f32], min_off: u64, span: u64, limit: u64, steps: u64) {
+    let src: [f32; 8400] = [0.0; 8400]
+    let _ = std.slice.copy_from(mut src[0..span],out[min_off..min_off+span])
+    finish_art_with(mut out,src,min_off,limit,steps)
 }
 
 // Lower only the material commands. Every grid has its own output range;
@@ -78,28 +173,36 @@ fn finish_art(mut out: [f32]) {
     let p: u64 = 2
     let grids: u64 = 0
     let stamps: u64 = 0
+    let min_off: u64 = out.len()
+    let max_end: u64 = 0
     while p < limit {
-        if out[p].to_i32() == ART_GRID { grids += 1 }
-        if out[p].to_i32() == ART_STAMP { stamps += 1 }
+        let op = out[p].to_i32()
+        if op == ART_GRID {
+            grids += 1
+            let cols = out[p+1].to_u64()
+            let off = out[p+2].to_u64()
+            let end = off+2*(cols+1)*(cols+1)
+            if off < min_off { min_off = off }
+            if end > max_end { max_end = end }
+        } else if op == ART_STAMP {
+            stamps += 1
+        }
         p += 9
     }
     if grids+stamps == 0 { return }
-    let src: [f32; 8400] = [0.0; 8400]
-    for j in 0..8400 { src[j] = out[ART_START+j] }
-    let steps: u64 = 40/ATLAS_SIDE
-    let cost = 2*(ATLAS_SIDE+1)*(ATLAS_SIDE+1)
-    while steps > 1 && 2*grids*(steps*ATLAS_SIDE+1)*(steps*ATLAS_SIDE+1)+cost*stamps > 7000 {
-        steps -= 1
+    let steps = art_steps(grids,stamps)
+    if grids == 0 {
+        let empty: [f32; 1] = [0.0]
+        finish_art_with(mut out,empty,ART_START,limit,steps)
+        return
     }
-    p = 2
-    let start = ART_START
-    while p < limit {
-        let op = out[p].to_i32()
-        if op == ART_GRID || op == ART_STAMP {
-            let count: u64 = if op == ART_STAMP { 1 } else { std.num.min(steps,out[p+1].to_u64()) }
-            start = map_art(mut out,src,p,start,count)
-        }
-        p += 9
+    let span = max_end-min_off
+    if span <= 1024 {
+        let src: [f32; 1024] = [0.0; 1024]
+        let _ = std.slice.copy_from(mut src[0..span],out[min_off..max_end])
+        finish_art_with(mut out,src,min_off,limit,steps)
+    } else {
+        finish_art_large(mut out,min_off,span,limit,steps)
     }
 }
 
