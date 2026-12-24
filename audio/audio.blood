@@ -1,18 +1,45 @@
 namespace goccia_audio
 
+// max(|i16|^2) = 2^30, so i64::MAX / 2^30 = 8,589,934,591 samples fit
+// without overflow (nearly 149 hours at 16 kHz).
+const MAX_I64_SQUARE_SAMPLES: u64 = 8589934591
+const INV_32768: f32 = 1.0 / 32768.0
+const MAX_I32_SAMPLES: u64 = 2147483647
+// max(|i16|) = 2^15, so two adjacent blocks of up to 2^47 - 1 samples sum
+// within i64::MAX without overflow.
+const MAX_ABS_STEP: u64 = 140737488355327
+
 @export("goccia_amplitude")
 pub fn amplitude(pcm: [i16]) -> f32 {
     meter(pcm)
 }
 
-fn meter(pcm: [i16]) -> f32 {
-    if pcm.len() == 0 { return 0.0 }
-    let power: f64 = 0.0
+@overflow(wrap)
+fn sum_squares(pcm: [i16]) -> i64 {
+    let power: i64 = 0
     for i in 0..pcm.len() {
-        let value = pcm[i].to_f64()
-        power += value * value
+        let value = pcm[i].to_i32()
+        power += (value * value).to_i64()
     }
-    std.f64.clamp(std.f64.sqrt(power / pcm.len().to_f64()) / 4200.0, 0.0, 1.0).to_f32()
+    power
+}
+
+fn meter(pcm: [i16]) -> f32 {
+    let n = pcm.len()
+    if n == 0 { return 0.0 }
+    let power: f64 = if n <= MAX_I64_SQUARE_SAMPLES {
+        sum_squares(pcm).to_f64()
+    } else {
+        let acc: f64 = 0.0
+        let i: u64 = 0
+        while i < n {
+            let chunk = std.num.min(n - i, MAX_I64_SQUARE_SAMPLES)
+            acc += sum_squares(pcm[i..i + chunk]).to_f64()
+            i += chunk
+        }
+        acc
+    }
+    std.f64.clamp(std.f64.sqrt(power / n.to_f64()) / 4200.0, 0.0, 1.0).to_f32()
 }
 
 // Signed 16-bit mono at 16 kHz. Count above-threshold samples in the
@@ -22,12 +49,27 @@ pub fn normalize(pcm: [i16], mut out: [f32]) -> i32 {
     convert_samples(pcm,mut out)
 }
 
-fn convert_samples(pcm: [i16], mut out: [f32]) -> i32 {
+@overflow(wrap)
+fn convert_samples_fast(pcm: [i16], mut out: [f32]) -> i32 {
     if pcm.len() != out.len() { return -1 }
     let active: i32 = 0
     for i in 0..pcm.len() {
         let value = pcm[i].to_i32()
-        out[i] = value.to_f32() / 32768.0
+        out[i] = value.to_f32() * INV_32768
+        active += if value > 98 || value < -98 { 1 } else { 0 }
+    }
+    active
+}
+
+fn convert_samples(pcm: [i16], mut out: [f32]) -> i32 {
+    if pcm.len() != out.len() { return -1 }
+    if pcm.len() <= MAX_I32_SAMPLES {
+        return convert_samples_fast(pcm, mut out)
+    }
+    let active: i32 = 0
+    for i in 0..pcm.len() {
+        let value = pcm[i].to_i32()
+        out[i] = value.to_f32() * INV_32768
         if value > 98 || value < -98 { active += 1 }
     }
     active
@@ -39,12 +81,38 @@ pub fn pause(pcm: [i16], step: u64) -> i32 {
     quietest(pcm,step)
 }
 
+@overflow(wrap)
+fn block_energy(chunk: [i16]) -> i64 {
+    let energy: i64 = 0
+    for i in 0..chunk.len() {
+        let value = chunk[i].to_i32()
+        energy += (if value < 0 { -value } else { value }).to_i64()
+    }
+    energy
+}
+
 fn quietest(pcm: [i16], step: u64) -> i32 {
     if step == 0 || step > pcm.len() / 2 { return -1 }
+    let blocks = pcm.len() / step
     let best: i32 = 0
     let minimum: i64 = std.i64.MAX
+    if step <= MAX_ABS_STEP {
+        let previous = block_energy(pcm[0..step])
+        let base = step
+        for _ in 1..blocks {
+            let energy = block_energy(pcm[base..base + step])
+            let window = energy + previous
+            if window < minimum {
+                minimum = window
+                best = base.to_i32()
+            }
+            previous = energy
+            base += step
+        }
+        return best
+    }
     let previous: i64 = 0
-    for block in 0..(pcm.len() / step) {
+    for block in 0..blocks {
         let energy: i64 = 0
         for i in 0..step {
             let value = pcm[block * step + i].to_i64()
