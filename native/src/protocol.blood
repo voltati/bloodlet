@@ -48,8 +48,7 @@ fn valid_button(s: [f32]) -> bool {
     if s.len() < 128 { return false }
     if s[ART] < 0.0 || s[ART] > 3.0 { return false }
     if s[LEVEL] < 0.0 || s[LEVEL] > 1.0 { return false }
-    let side = cells(s)+1
-    s.len() >= 128+4*side*side
+    true
 }
 
 fn required_input(op: i32) -> u64 {
