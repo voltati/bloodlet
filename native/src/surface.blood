@@ -1,8 +1,8 @@
 namespace goccia_audio
 
 // Each button owns a surface. Layout, time and input are in dp and ms.
-// The first 64 slots hold animation state, 64..91 the meter history,
-// 128.. the immutable vertex table. The output mesh follows the draw list.
+// Slots 0..64 hold animation and input state, 64..91 the meter history,
+// and 91..128 surface configuration and phase clocks. Output meshes follow the draw list.
 const ART: u64 = 0
 const FINISH: u64 = 1
 const STAGE: u64 = 2
@@ -125,10 +125,6 @@ fn art_radius(s: [f32]) -> f32 {
     mix(idle,std.num.max(idle,room*power),s[OPEN])
 }
 
-fn cells(s: [f32]) -> u64 {
-    if s[MINI] == 1.0 { 32 } else { 40 }
-}
-
 fn surface_color(s: [f32]) -> i32 {
     if s[OPEN_MS] > 0.0 { return s[ACCENT].to_i32() }
     if s[ART] == 3.0 { return 0xff405d }
@@ -144,22 +140,6 @@ fn initialise(mut s: [f32]) {
     s[COLOR_FROM] = color
     s[COLOR_TO] = color
     s[TINTED] = color
-    let n = cells(s)
-    for row in 0..=n {
-        let y = (row.to_f32()/n.to_f32()-0.5)*2.32
-        for col in 0..=n {
-            let x = (col.to_f32()/n.to_f32()-0.5)*2.32
-            let a = std.f32.atan2(y,x)
-            let edge = 0.051*std.f32.sin(3.0*a+0.9)+0.029*std.f32.cos(4.0*a-1.0)
-                - 0.013*std.f32.sin(5.0*a+2.0)
-            let k = 1.0/(1.0+edge*(x*x+y*y))
-            let p = 128+4*(row*(n+1)+col)
-            s[p] = x*k
-            s[p+1] = y*k
-            s[p+2] = std.f32.sin(std.f32.clamp(x*k/0.52,-1.0,1.0)*std.f32.PI*0.5)
-            s[p+3] = std.f32.sin(x*k*4.8+y*2.7)
-        }
-    }
 }
 
 fn bezier(t: f32, a: f32, b: f32) -> f32 {
@@ -399,34 +379,6 @@ fn ambience(mut out: [f32], f: Frame, art: i32) {
                   0.9,color,z*(0.45-0.14*d))
         }
         glow(mut out,0.0,r*0.88,r*1.1,r*0.14,color,0.52*z)
-    }
-}
-
-fn chrome(mut out: [f32], s: [f32], f: Frame) {
-    let z = 1.0-f.open
-    let t = f.time
-    let n = cells(s)
-    if !f.mini && z > 0.0 {
-        let size = f.size*z
-        let dy = std.f32.sin(t)*z
-        emit(mut out,9,-size*0.515,-size*0.255+7.0*dy,size*0.115,140.0,0.0,f.color,1.0,0.0)
-        emit(mut out,9,size*0.49,size*0.286-6.0*dy,size*0.082,45.0,0.0,f.color,1.0,0.0)
-        emit(mut out,9,size*0.59,-size*0.37+4.0*dy,size*0.055,65.0,0.0,f.color,1.0,0.0)
-    }
-    let tension = std.f32.sin(std.f32.PI*f.open)
-    let twist = (-0.28+0.087*std.f32.sin(t))*z
-    let ripple = 1.4*std.f32.sin(2.0*t)+1.2*f.voice
-    let neck = f.cap*(0.27*tension+0.09*f.open)
-    let drift = if f.mini { 0.0 } else { 3.2*std.f32.sin(2.0*t) }
-    let p: [f32; 13] = [
-        n.to_f32(),t,f.size,f.open,std.f32.cos(twist),std.f32.sin(twist),
-        f.cap,tension,ripple,f.voice,f.travel,neck,drift
-    ]
-    let offset: u64 = 8000
-    let end = out.len()
-    let ok = deform(p,s[128..s.len()],mut out[offset..end])
-    if ok == 1 {
-        emit(mut out,8,n.to_f32(),offset.to_f32(),0.0,0.0,0.0,f.color,1.0,0.0)
     }
 }
 

@@ -9,11 +9,25 @@ struct Note {
 }
 
 fn sanitize_text(value: str) -> str {
+    if std.text.find_byte_in(value,0,value.len(),0) == value.len() { return value.clone() }
     value.replace("\0","�")
 }
 
 fn append_column(mut bytes: std.bytes.Bytes, value: str) {
-    bytes.push_str(sanitize_text(value))
+    let pos = std.text.find_byte_in(value,0,value.len(),0)
+    if pos == value.len() {
+        bytes.push_str(value)
+    } else {
+        if pos > 0 { bytes.push_str_range(value,0,pos) }
+        let start = pos
+        while start < value.len() {
+            let _ = bytes.push_scalar(0xfffd)
+            start += 1
+            let next = std.text.find_byte_in(value,start,value.len(),0)
+            if next > start { bytes.push_str_range(value,start,next-start) }
+            start = next
+        }
+    }
     bytes.push_byte(0)
 }
 
@@ -153,14 +167,20 @@ fn searchable(value: str) -> str {
             space = false
         }
     }
-    std.text.from_utf8_lossy(result).trim()
+    if !result.is_empty() && result.byte(result.len()-1) == 32 {
+        result.truncate(result.len()-1)
+    }
+    let text = std.bytes.Bytes.into_str_lossy(move result)
+    if text.trim_view().len() == text.len() { return text }
+    text.trim()
 }
 
-fn relevance(label: str, package: str, query: str, terms: Vec<str>) -> u64 {
+fn relevance(label: str, package: str, query: str, terms: Vec<view str>) -> u64 {
     if query.is_empty() || label == query { return 0 }
     if label.starts_with(query) { return 1 }
     if label.contains(query) { return 2 }
     if package.contains(query) { return 3 }
+    if terms.is_empty() { return 5 }
     for term in terms {
         if !label.contains(term) && !package.contains(term) { return 5 }
     }
@@ -182,10 +202,10 @@ fn tight_left(part: str) -> bool {
 }
 
 fn join_segments(raw: str, mut bytes: std.bytes.Bytes) {
-    let segments = raw.split("\0")
+    let segments = raw.split_views("\0")
     let join = true
     for segment in segments {
-        let phrase = segment.trim()
+        let phrase = segment.trim_view()
         if phrase.is_empty() { continue }
         if !join && !tight_left(phrase) { bytes.push_byte(32) }
         bytes.push_str(phrase)
@@ -193,12 +213,11 @@ fn join_segments(raw: str, mut bytes: std.bytes.Bytes) {
     }
 }
 
-@export("goccia_data")
-pub fn data(op: i32, arg: i32, time: i64, model: i32,
-            input: [u8], other: [u8], mut out: [u8]) -> i32 {
-    let a = std.text.from_utf8_lossy(input)
-    let b = std.text.from_utf8_lossy(other)
-    let bytes = std.bytes.Bytes.new()
+fn process_data(op: i32, arg: i32, time: i64, model: i32,
+                input: [u8], other: [u8], mut out: [u8]) -> i32 {
+    let a = if input.is_empty() { "" } else { std.text.from_utf8_lossy(input) }
+    let b = if other.is_empty() { "" } else { std.text.from_utf8_lossy(other) }
+    let bytes = std.bytes.Bytes.with_capacity(std.num.min(out.len(),2048))
     if op == 13 || op == 14 {
         let _ = try { theme_document(op,arg,model,time != 0,a,b,mut bytes)? } catch {
             std.Malformed { .. } => { return -1 }
@@ -248,8 +267,14 @@ pub fn data(op: i32, arg: i32, time: i64, model: i32,
     }
     if bytes.len() > out.len() { return -bytes.len().to_i32() }
     let src = bytes.view_of()
-    for i in 0..src.len() { out[i] = src[i] }
+    let _ = std.slice.copy_bytes(mut out,src)
     src.len().to_i32()
+}
+
+@export("goccia_data")
+pub fn data(op: i32, arg: i32, time: i64, model: i32,
+            input: [u8], other: [u8], mut out: [u8]) -> i32 {
+    process_data(op,arg,time,model,input,other,mut out)
 }
 
 test "legacy journal, accents and leap day" {

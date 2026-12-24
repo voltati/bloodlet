@@ -1,0 +1,196 @@
+namespace goccia_audio
+
+priv fn meter_reference_f64(pcm: [i16]) -> f32 {
+    if pcm.len() == 0 { return 0.0 }
+    let power: f64 = 0.0
+    for i in 0..pcm.len() {
+        let value = pcm[i].to_f64()
+        power += value * value
+    }
+    std.f64.clamp(std.f64.sqrt(power / pcm.len().to_f64()) / 4200.0, 0.0, 1.0).to_f32()
+}
+
+priv fn convert_samples_reference(pcm: [i16], mut out: [f32]) -> i32 {
+    if pcm.len() != out.len() { return -1 }
+    let active: i32 = 0
+    for i in 0..pcm.len() {
+        let value = pcm[i].to_i32()
+        out[i] = value.to_f32() / 32768.0
+        if value > 98 || value < -98 { active += 1 }
+    }
+    active
+}
+
+priv fn quietest_reference(pcm: [i16], step: u64) -> i32 {
+    if step == 0 || step > pcm.len() / 2 { return -1 }
+    let best: i32 = 0
+    let minimum: i64 = std.i64.MAX
+    let previous: i64 = 0
+    for block in 0..(pcm.len() / step) {
+        let energy: i64 = 0
+        for i in 0..step {
+            let value = pcm[block * step + i].to_i64()
+            energy += if value < 0 { -value } else { value }
+        }
+        if block > 0 && energy + previous < minimum {
+            minimum = energy + previous
+            best = (block * step).to_i32()
+        }
+        previous = energy
+    }
+    best
+}
+
+priv fn synth_waveform(n: u64, scale: i32, seed: u64) -> Vec<i16> {
+    let out = Vec.with_capacity<i16>(n)
+    let state = seed
+    for i in 0..n {
+        state = state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+        let raw = ((state >> 32) & 0xFFFFu64).to_i32() - 32768
+        let phase = (i % 160u64).to_i32()
+        let env = if phase < 80 { phase + 1 } else { 160 - phase }
+        let sample = (raw * scale / 32768) * env / 80
+        out.push(sample.to_i16())
+    }
+    out
+}
+
+test "meter matches f64 reference across edge cases, quiet, and full-scale inputs" {
+    let empty: Vec<i16> = []
+    assert std.f32.to_bits(meter(empty)) == std.f32.to_bits(meter_reference_f64(empty))
+    assert std.f32.to_bits(amplitude(empty)) == std.f32.to_bits(0.0)
+
+    let singles: [i16; 15] = [-32768, -4201, -4200, -4199, -2100, -99, -98, -1, 0, 1, 98, 99, 2100, 4200, 32767]
+    for s in singles {
+        let buf: [i16; 1] = [s]
+        assert std.f32.to_bits(meter(buf)) == std.f32.to_bits(meter_reference_f64(buf))
+        assert std.f32.to_bits(amplitude(buf)) == std.f32.to_bits(meter_reference_f64(buf))
+    }
+
+    // Cover every SIMD vector tail length 1..=33 across silent, quiet, boundary, and full-scale buffers.
+    for len in 1..=33u64 {
+        let silent = Vec.filled<i16>(len, 0)
+        let min_full = Vec.filled<i16>(len, -32768)
+        let max_full = Vec.filled<i16>(len, 32767)
+        let boundary = Vec.filled<i16>(len, 4199)
+        let alt = Vec.with_capacity<i16>(len)
+        let quiet = Vec.with_capacity<i16>(len)
+        for i in 0..len {
+            alt.push(if i % 2 == 0 { -32768i16 } else { 32767i16 })
+            let q = ((i % 17) + 1).to_i32() * (if i % 2 == 0 { 1 } else { -1 })
+            quiet.push(q.to_i16())
+        }
+        assert std.f32.to_bits(meter(silent)) == std.f32.to_bits(meter_reference_f64(silent))
+        assert std.f32.to_bits(meter(min_full)) == std.f32.to_bits(meter_reference_f64(min_full))
+        assert std.f32.to_bits(meter(max_full)) == std.f32.to_bits(meter_reference_f64(max_full))
+        assert std.f32.to_bits(meter(boundary)) == std.f32.to_bits(meter_reference_f64(boundary))
+        assert std.f32.to_bits(meter(alt)) == std.f32.to_bits(meter_reference_f64(alt))
+        assert std.f32.to_bits(meter(quiet)) == std.f32.to_bits(meter_reference_f64(quiet))
+    }
+}
+
+test "meter matches f64 reference across 480-sample, 16000-sample, and all-i16 waveforms" {
+    let scales: [i32; 5] = [120, 900, 3500, 6200, 32767]
+    for idx in 0..scales.len() {
+        let w480 = synth_waveform(480, scales[idx], 101u64 + idx)
+        assert std.f32.to_bits(meter(w480)) == std.f32.to_bits(meter_reference_f64(w480))
+
+        let w16k = synth_waveform(16000, scales[idx], 202u64 + idx)
+        assert std.f32.to_bits(meter(w16k)) == std.f32.to_bits(meter_reference_f64(w16k))
+    }
+
+    let min16k = Vec.filled<i16>(16000, -32768)
+    let max16k = Vec.filled<i16>(16000, 32767)
+    assert std.f32.to_bits(meter(min16k)) == std.f32.to_bits(meter_reference_f64(min16k))
+    assert std.f32.to_bits(meter(max16k)) == std.f32.to_bits(meter_reference_f64(max16k))
+
+    let all_i16 = Vec.from_fn<i16>(65536) { i => (i.to_i32() - 32768).to_i16() }
+    assert std.f32.to_bits(meter(all_i16)) == std.f32.to_bits(meter_reference_f64(all_i16))
+}
+
+test "convert_samples is bit-exact for all 65536 i16 values and edge lengths" {
+    let all_i16 = Vec.from_fn<i16>(65536) { i => (i.to_i32() - 32768).to_i16() }
+    let out = Vec.filled<f32>(65536, 0.0)
+    let expected = Vec.filled<f32>(65536, 0.0)
+    let active = normalize(all_i16, mut out)
+    let expected_active = convert_samples_reference(all_i16, mut expected)
+    assert active == expected_active
+    for i in 0..all_i16.len() {
+        assert std.f32.to_bits(out[i]) == std.f32.to_bits(expected[i])
+    }
+
+    let lengths: [u64; 12] = [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 33]
+    for n in lengths {
+        let pcm = synth_waveform(n, 4000, 303u64 + n)
+        let actual = Vec.filled<f32>(n, -9.0)
+        let ref_out = Vec.filled<f32>(n, -9.0)
+        assert convert_samples(pcm, mut actual) == convert_samples_reference(pcm, mut ref_out)
+        for i in 0..n {
+            assert std.f32.to_bits(actual[i]) == std.f32.to_bits(ref_out[i])
+        }
+    }
+
+    let short_out = Vec.filled<f32>(3, 0.0)
+    let pcm4: [i16; 4] = [1, 2, 3, 4]
+    assert normalize(pcm4, mut short_out) == -1
+}
+
+test "quietest matches reference across edge cases, ties, full-scale, and realistic windows" {
+    let empty: Vec<i16> = []
+    assert quietest(empty, 1) == -1
+    let short: [i16; 3] = [-32768, 0, 32767]
+    assert quietest(short, 0) == -1
+    assert quietest(short, 2) == -1
+    assert quietest(short, 1) == quietest_reference(short, 1)
+
+    // All -32768 ensures abs(-32768) does not overflow i16 and ties pick the earliest boundary.
+    let min_buf = Vec.filled<i16>(37, -32768)
+    for step in [1u64, 3u64, 8u64, 16u64, 18u64] {
+        assert quietest(min_buf, step) == quietest_reference(min_buf, step)
+    }
+
+    // Realistic window with an embedded quiet pocket and unaligned tail.
+    let pcm = synth_waveform(16000 + 37, 12000, 404u64)
+    for i in 6400..8000u64 { pcm[i] = 0 }
+    assert pause(pcm, 800) == quietest_reference(pcm, 800)
+    assert pause(pcm, 800) == 7200
+}
+
+pub fn bench_meter_480(mut b: std.perf.Bencher) -> u64 {
+    let pcm = synth_waveform(480, 3500, 1001u64)
+    let acc: u64 = 0u64
+    while b.step() {
+        acc = acc.wrapping_add(std.f32.to_bits(meter(pcm)).to_u64())
+    }
+    acc
+}
+
+pub fn bench_meter_16000(mut b: std.perf.Bencher) -> u64 {
+    let pcm = synth_waveform(16000, 3500, 1002u64)
+    let acc: u64 = 0u64
+    while b.step() {
+        acc = acc.wrapping_add(std.f32.to_bits(meter(pcm)).to_u64())
+    }
+    acc
+}
+
+pub fn bench_convert_samples_16000(mut b: std.perf.Bencher) -> u64 {
+    let pcm = synth_waveform(16000, 3500, 1003u64)
+    let out = Vec.filled<f32>(16000, 0.0)
+    let acc: u64 = 0u64
+    while b.step() {
+        let active = convert_samples(pcm, mut out)
+        acc = acc.wrapping_add(active.to_u64()).wrapping_add(std.f32.to_bits(out[0]).to_u64())
+    }
+    acc
+}
+
+pub fn bench_quietest_96000(mut b: std.perf.Bencher) -> u64 {
+    let pcm = synth_waveform(96000, 12000, 1004u64)
+    for i in 40000..41600u64 { pcm[i] = 0 }
+    let acc: u64 = 0u64
+    while b.step() {
+        acc = acc.wrapping_add(quietest(pcm, 800).to_u64())
+    }
+    acc
+}

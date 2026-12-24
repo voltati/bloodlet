@@ -606,7 +606,7 @@ test "theme host rejects unknown operations, short buffers and invalid indices b
     for op in 71..=78 { assert theme_host(-op.to_i32(),mut s,mut empty) == -1 }
     assert theme_host(-79,mut s,mut p) == -1 && theme_host(-70,mut s,mut p) == -1
     assert theme_host(-71,mut s[0..127],mut p) == -1 && theme_host(-71,mut s,mut p[0..127]) == -1
-    assert theme_host(-72,mut s[0..6851],mut p) == -1
+    assert theme_host(-72,mut s[0..127],mut p) == -1
     assert theme_host(-73,mut s,mut p[0..6]) == -1 && theme_host(-73,mut s,mut p) == -1
     assert theme_host(-74,mut s[0..63],mut p) == -1 && theme_host(-74,mut s,mut p) == -1
     assert theme_host(-75,mut s[0..4],mut p) == -1 && theme_host(-76,mut s[0..103],mut p) == -1
