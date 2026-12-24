@@ -283,7 +283,16 @@ fn transition(mut s: [f32]) {
         && s[PRESENCE] == 1.0 && s[COLOR_AGE] >= 260.0
     s[REDRAW] = if s[MOVING] == 0.0 && s[STAGE] != LISTENING { -1.0 }
         else if resting {
-            if s[CUSTOM] == CUSTOM_STATIC && idle_settled(s) { -1.0 } else { 32.0 }
+            if s[CUSTOM] == CUSTOM_STATIC && idle_settled(s) {
+                // Tracks can amplify even tiny residuals. Render the exact
+                // resting values on the last frame before scheduling stops.
+                s[PRESS] = 1.0
+                s[VOICE] = 0.0
+                s[FADE] = 0.0
+                s[ALERT] = 0.0
+                for i in 64..91 { s[i] = 0.0 }
+                -1.0
+            } else { 32.0 }
         } else { 0.0 }
     settle_style(mut s)
 }

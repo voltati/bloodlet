@@ -109,12 +109,38 @@ test "static custom theme stops idle redraws once settled and wakes on transitio
     }
 }
 
+test "first stopped frame hides amplified decode opacity" {
+    let raw = r#"{"material":"custom","effect":"none","decodeMs":500,"layers":[{"shape":"ellipse","opacity":{"source":"decode","smooth":false,"values":[0,2000]}}]}"#
+    let out = Vec.filled<f32>(12000,0.0)
+    for mini in [false,true] {
+        let (code,s) = setup_skin_surface(raw,mini)?
+        s[STAGE] = DECODING
+        settle_idle_frames(mut s,mut out,30,60.0)
+        assert render_theme(code,mut s) > THEME_HEADER.to_i32()
+        s[STAGE] = IDLE
+        for i in 0..160 {
+            let _ = step_frame(mut s,mut out,32.0)
+            if s[REDRAW] < 0.0 { break }
+        }
+        assert s[REDRAW] == -1.0
+        assert render_theme(code,mut s) == THEME_HEADER.to_i32()
+    }
+}
+
 test "static custom theme does not freeze while any decaying channel is still active" {
     let raw = r##"{"material":"custom","effect":"none","layers":[{"shape":"ellipse","width":64,"height":64,"color":"#ffffff"}]}"##
     let out = Vec.filled<f32>(12000, 0.0)
     let (_, s) = setup_skin_surface(raw, false)?
     settle_idle_frames(mut s, mut out, 6, 60.0)
     assert s[REDRAW] == -1.0
+
+    s[PRESS] = 0.99999
+    s[VOICE] = 0.0005
+    s[ALERT] = 0.0005
+    s[90] = 0.0005
+    assert step_frame(mut s, mut out, 16.0) > 0 && s[REDRAW] == -1.0
+    assert s[PRESS] == 1.0 && s[VOICE] == 0.0 && s[ALERT] == 0.0
+    for i in 64..91 { assert s[i] == 0.0 }
 
     // VOICE decay
     s[VOICE] = 0.2
