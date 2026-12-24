@@ -95,6 +95,16 @@ fn append_search_row(fields: Vec<view str>, i: u64, chosen: std.Set<str>,
     bytes.push_byte(0)
 }
 
+fn append_search_bucket(fields: Vec<view str>, links: Vec<u64>, head: u64,
+                        end: u64, chosen: std.Set<str>, has_chosen: bool,
+                        mut bytes: std.bytes.Bytes) {
+    let i = head
+    while i < end {
+        append_search_row(fields,i,chosen,has_chosen,mut bytes)
+        i = links[i]
+    }
+}
+
 // Search indexed keys. Return only the visible rows with their selection
 // state so the UI can always refer to the displayed order by row number.
 fn search_apps(raw: str, term: str, mut bytes: std.bytes.Bytes) {
@@ -113,26 +123,49 @@ fn search_apps(raw: str, term: str, mut bytes: std.bytes.Bytes) {
     }
     let multi = std.text.find_byte_in(query,0,query.len(),' ') < query.len()
     let terms: Vec<view str> = if multi { query.split_views(" ") } else { [] }
-    // Stable per-score buckets: one scoring pass, then emit each non-empty
-    // bucket in encounter order without rescanning the whole catalog.
-    let score0 = Vec.with_capacity<u64>(count)
-    let score1 = Vec.with_capacity<u64>(count)
-    let score2 = Vec.with_capacity<u64>(count)
-    let score3 = Vec.with_capacity<u64>(count)
-    let score4 = Vec.with_capacity<u64>(count)
+    // Stable per-score buckets as intrusive linked lists over one row-indexed
+    // link array: one scoring pass and count*8 temporary storage plus 10 indices.
+    let links = Vec.with_capacity<u64>(count)
+    let head0 = count
+    let tail0 = count
+    let head1 = count
+    let tail1 = count
+    let head2 = count
+    let tail2 = count
+    let head3 = count
+    let tail3 = count
+    let head4 = count
+    let tail4 = count
     for i in 0..count {
+        links.push(0)
         let score = relevance(fields[4*i+2],fields[4*i+3],query,terms)
-        if score == 0 { score0.push(i) }
-        else if score == 1 { score1.push(i) }
-        else if score == 2 { score2.push(i) }
-        else if score == 3 { score3.push(i) }
-        else if score == 4 { score4.push(i) }
+        if score == 0 {
+            if head0 == count { head0 = i } else { links[tail0] = i }
+            tail0 = i
+        } else if score == 1 {
+            if head1 == count { head1 = i } else { links[tail1] = i }
+            tail1 = i
+        } else if score == 2 {
+            if head2 == count { head2 = i } else { links[tail2] = i }
+            tail2 = i
+        } else if score == 3 {
+            if head3 == count { head3 = i } else { links[tail3] = i }
+            tail3 = i
+        } else if score == 4 {
+            if head4 == count { head4 = i } else { links[tail4] = i }
+            tail4 = i
+        }
     }
-    for i in score0 { append_search_row(fields,i,chosen,has_chosen,mut bytes) }
-    for i in score1 { append_search_row(fields,i,chosen,has_chosen,mut bytes) }
-    for i in score2 { append_search_row(fields,i,chosen,has_chosen,mut bytes) }
-    for i in score3 { append_search_row(fields,i,chosen,has_chosen,mut bytes) }
-    for i in score4 { append_search_row(fields,i,chosen,has_chosen,mut bytes) }
+    if tail0 < count { links[tail0] = count }
+    if tail1 < count { links[tail1] = count }
+    if tail2 < count { links[tail2] = count }
+    if tail3 < count { links[tail3] = count }
+    if tail4 < count { links[tail4] = count }
+    append_search_bucket(fields,links,head0,count,chosen,has_chosen,mut bytes)
+    append_search_bucket(fields,links,head1,count,chosen,has_chosen,mut bytes)
+    append_search_bucket(fields,links,head2,count,chosen,has_chosen,mut bytes)
+    append_search_bucket(fields,links,head3,count,chosen,has_chosen,mut bytes)
+    append_search_bucket(fields,links,head4,count,chosen,has_chosen,mut bytes)
 }
 
 fn toggle_package(raw: str, id: str, mode: i32, mut bytes: std.bytes.Bytes) {
