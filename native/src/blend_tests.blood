@@ -1,0 +1,58 @@
+namespace goccia_audio
+
+// Original per-channel blend, kept as the parity oracle.
+priv fn ref_blend_channel(a: i32, b: i32, t: f32, weight: i32) -> i32 {
+    let x = (a/weight)%256
+    let y = (b/weight)%256
+    std.f32.round(mix(x.to_f32(), y.to_f32(), t)).to_i32()*weight
+}
+
+priv fn ref_blend(a: i32, b: i32, t: f32) -> i32 {
+    let f = unit(t)
+    ref_blend_channel(a,b,f,65536) + ref_blend_channel(a,b,f,256) + ref_blend_channel(a,b,f,1)
+}
+
+test "blend parity for in-range RGB24 endpoints, ties and interior weights" {
+    let colors: [i32; 14] = [
+        0x000000, 0x000001, 0x0000ff, 0x000100, 0x00ffff, 0x010000,
+        0x010203, 0x123456, 0x7f7f7f, 0x808080, 0xabcdef, 0xfefdfc,
+        0xffff00, 0xffffff
+    ]
+    let ts: [f32; 12] = [
+        -2.0, -0.0, 0.0, 0.0000001, 0.001, 0.25,
+        0.5, 0.75, 0.9999999, 1.0, 1.5, 2.0
+    ]
+    for i in 0..colors.len() {
+        for j in 0..colors.len() {
+            for k in 0..ts.len() {
+                let a = colors[i]
+                let b = colors[j]
+                let t = ts[k]
+                assert blend(a,b,t) == ref_blend(a,b,t)
+            }
+        }
+    }
+    // Explicit exact endpoints and a half-way rounding tie per channel.
+    assert blend(0x123456,0xabcdef,0.0) == 0x123456
+    assert blend(0x123456,0xabcdef,1.0) == 0xabcdef
+    assert blend(0x000000,0xffffff,0.5) == 0x808080
+    assert blend(0x000000,0x010101,0.5) == 0x010101
+}
+
+test "blend parity preserves out-of-range and negative channel masking" {
+    let values: [i32; 15] = [
+        -2147483648, -16777217, -65537, -65536, -257, -256, -255, -1,
+        0, 255, 65535, 0xffffff, 0x1000000, 0x12345678, 2147483647
+    ]
+    let ts: [f32; 7] = [-1.0, 0.0, 0.3, 0.5, 0.7, 1.0, 3.0]
+    for i in 0..values.len() {
+        for j in 0..values.len() {
+            for k in 0..ts.len() {
+                let a = values[i]
+                let b = values[j]
+                let t = ts[k]
+                assert blend(a,b,t) == ref_blend(a,b,t)
+            }
+        }
+    }
+}
