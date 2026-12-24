@@ -16,14 +16,18 @@ fn ruby_pressure(mut wave: [f32], f: Frame, samples: [f32]) {
     let t = f.time
     let gain = (1.0-f.cancel)*(1.0-f.decode)
     let now = f.voice*gain
-    let attack = std.num.max(0.0,now-echo_at(samples,0.10)*gain)
+    let attack: f32 = if gain == 0.0 { 0.0 } else { std.num.max(0.0,now-echo_at(samples,0.10)*gain) }
     let free: f32 = if f.effect == 1 { 0.52 } else { 1.0 }
     for i in 0..128 {
         let a = std.f32.PI*(i.to_f32()/64.0-1.0)
-        let tail = echo_at(samples,0.27+0.24*std.f32.sin(2.0*a+0.7))*gain
+        let tail: f32 = if gain == 0.0 { 0.0 } else {
+            echo_at(samples,0.27+0.24*std.f32.sin(2.0*a+0.7))*gain
+        }
         let peak = 0.5+0.5*std.f32.cos(8.0*a+6.0*t+0.9*std.f32.sin(3.0*a-2.0*t))
         let swell = 0.047*std.f32.sin(3.0*a+4.0*t)+0.032*std.f32.cos(5.0*a-5.0*t)
-        let tremor = std.f32.sin(11.0*a-24.0*t)*(0.021*now+0.023*tail)
+        let tremor: f32 = if now == 0.0 && tail == 0.0 { 0.0 } else {
+            std.f32.sin(11.0*a-24.0*t)*(0.021*now+0.023*tail)
+        }
         wave[i] = free*swell*0.76+tremor*0.56+(0.022+0.062*tail+0.042*attack)*peak*peak
     }
     wave[128] = wave[0]
@@ -44,14 +48,14 @@ fn ruby_surface(mut out: [f32], f: Frame, r: f32, samples: [f32], n: u64) {
     let tilt = 0.017*std.f32.sin(2.0*t)
     let twist = 0.14*std.f32.sin(2.0*t)+f.open*(0.21*std.f32.sin(4.0*t)+0.15*voice)
     let key_x = 0.133*std.f32.sin(2.0*t)+0.031*std.f32.sin(5.0*t)
-    let key_y = 0.084*std.f32.cos(3.0*t)+voice*0.032*std.f32.sin(22.0*t)
+    let key_y = 0.084*std.f32.cos(3.0*t)+if voice == 0.0 { 0.0 } else { voice*0.032*std.f32.sin(22.0*t) }
     let wave: [f32; 129] = [0.0; 129]
     let bend: [f32; 11] = [0.0; 11]
     if f.open > 0.0 { ruby_pressure(mut wave,f,samples) }
     let pitch = 2.048/n.to_f32()
     for i in 0..=n {
         let u = i.to_f32()*pitch-1.024
-        bend[i] = 0.024*std.f32.cos(4.0*u+4.0*t)+voice*0.019*std.f32.cos(9.0*u-17.0*t)
+        bend[i] = 0.024*std.f32.cos(4.0*u+4.0*t)+if voice == 0.0 { 0.0 } else { voice*0.019*std.f32.cos(9.0*u-17.0*t) }
     }
     for row in 0..=n {
         let v = row.to_f32()*pitch-1.024
@@ -60,7 +64,7 @@ fn ruby_surface(mut out: [f32], f: Frame, r: f32, samples: [f32], n: u64) {
         let w = 0.836+0.166*smooth((v+1.1)/1.48)
         let center = 0.047-0.074*smooth((v+1.0)/0.92)+0.042*smooth((v-0.03)/0.88)
         let sway = tilt*v+0.012*std.f32.sin(4.0*v-3.0*t)
-        let flow = 0.055*std.f32.sin(4.0*v-3.0*t)+voice*0.025*std.f32.cos(8.0*v+14.0*t)
+        let flow = 0.055*std.f32.sin(4.0*v-3.0*t)+if voice == 0.0 { 0.0 } else { voice*0.025*std.f32.cos(8.0*v+14.0*t) }
         let width = idle*w+f.open
         for col in 0..=n {
             let u = col.to_f32()*pitch-1.024
@@ -211,4 +215,31 @@ fn ruby_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
         }
     }
     ruby_surface(mut out,f,r,samples,n)
+}
+
+test "ruby pressure keeps its shape without voice or decode gain" {
+    let samples: [f32; 27] = [0.0; 27]
+    for i in 0..27 { samples[i] = 0.25+0.65*std.f32.sin(i.to_f32()*0.41) }
+    let wave: [f32; 129] = [0.0; 129]
+    let t: f32 = 1.73
+    for muted in 0..2 {
+        for effect in 0..2 {
+            let cancel: f32 = if muted == 0 { 1.0 } else { 0.0 }
+            let decode: f32 = if muted == 0 { 0.0 } else { 1.0 }
+            let f = Frame {
+                mini: false, width: 390.0, size: 194.4, cap: 34.0, travel: 0.0,
+                open: 1.0, time: t, voice: 0.62, cancel, decode,
+                color: 0x759fff, height: 240.0, held: 0.35, effect: effect.to_i32(), elapsed: 2.41
+            }
+            ruby_pressure(mut wave,f,samples)
+            let free: f32 = if effect == 1 { 0.52 } else { 1.0 }
+            for i in 0..128 {
+                let a = std.f32.PI*(i.to_f32()/64.0-1.0)
+                let peak = 0.5+0.5*std.f32.cos(8.0*a+6.0*t+0.9*std.f32.sin(3.0*a-2.0*t))
+                let swell = 0.047*std.f32.sin(3.0*a+4.0*t)+0.032*std.f32.cos(5.0*a-5.0*t)
+                assert std.f32.abs(wave[i]-(free*swell*0.76+0.022*peak*peak)) < 0.000001
+            }
+            assert wave[128] == wave[0]
+        }
+    }
 }
