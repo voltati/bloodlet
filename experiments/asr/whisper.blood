@@ -46,8 +46,12 @@ fn WhisperSearch.accept(mut s: WhisperSearch, id: i32) -> bool {
     true
 }
 
+fn whisper_logit_count(count: u64, total: u64) -> bool {
+    count != 0 && total % WHISPER_VOCAB == 0 && total/WHISPER_VOCAB == count
+}
+
 fn whisper_argmax(logits: [f32], count: u64) -> i32 {
-    if count == 0 || logits.len() != WHISPER_VOCAB*count { return -1 }
+    if !whisper_logit_count(count,logits.len()) { return -1 }
     let row = logits.len()-WHISPER_VOCAB
     let best = row
     let score = logits[row]
@@ -55,6 +59,33 @@ fn whisper_argmax(logits: [f32], count: u64) -> i32 {
         if logits[i] > score {
             best = i
             score = logits[i]
+        }
+    }
+    if !std.f32.is_finite(score) { return -1 }
+    (best-row).to_i32()
+}
+
+// Borrow the live ORT output tensor and scan only its final row. The caller
+// keeps the tensor alive until this returns; no logits are copied out.
+fn whisper_argmax_tensor(r: Asr, tensor: u64, count: u64) -> i32 needs { std.Unsafe, Ort } {
+    if tensor == 0 { return -1 }
+    let info = ort_get(r,65,tensor)
+    if info == 0 { return -1 }
+    let release = ort(r,99)
+    defer Ort.release(release,info)
+    let total = ort_get(r,64,info)
+    if ort_type(r,info) != 1 || !whisper_logit_count(count,total) { return -1 }
+    let raw = ort_get(r,51,tensor)
+    if raw == 0 { return -1 }
+    let logits = std.ffi.Ptr.from_raw<f32>(raw)
+    let row = total-WHISPER_VOCAB
+    let best = row
+    let score = logits.read_at(row)
+    for i in (row+1)..total {
+        let value = logits.read_at(i)
+        if value > score {
+            best = i
+            score = value
         }
     }
     if !std.f32.is_finite(score) { return -1 }
@@ -86,9 +117,9 @@ fn whisper_step(r: Asr, mut cache: [u64], s: WhisperSearch) -> i32 needs { std.U
     ort_free(r,mut cache[0..2])
     cache[0] = outputs[1]
     cache[1] = outputs[2]
-    let logits = ort_read(r,outputs[0],WHISPER_VOCAB*s.count)
+    let id = whisper_argmax_tensor(r,outputs[0],s.count)
     ort_drop(r,outputs[0])
-    whisper_argmax(logits,s.count)
+    id
 }
 
 fn whisper_decode(r: Asr, samples: [f32], italian: bool) -> Vec<i32> needs { std.Unsafe, Ort } {
@@ -153,6 +184,32 @@ test "Whisper selects the first maximum in the last logit row" {
     assert whisper_argmax(logits,4) == 51864
     assert whisper_argmax(logits,1) == -1
     assert whisper_argmax(logits[0..0],1) == -1
+}
+
+test "Whisper logit rows require an exact vocabulary row count" {
+    assert whisper_logit_count(1,WHISPER_VOCAB)
+    assert whisper_logit_count(4,4*WHISPER_VOCAB)
+    assert !whisper_logit_count(0,0)
+    assert !whisper_logit_count(0,WHISPER_VOCAB)
+    assert !whisper_logit_count(1,0)
+    assert !whisper_logit_count(1,WHISPER_VOCAB-1)
+    assert !whisper_logit_count(1,WHISPER_VOCAB+1)
+    assert !whisper_logit_count(2,WHISPER_VOCAB)
+    assert !whisper_logit_count(1,2*WHISPER_VOCAB)
+    assert !whisper_logit_count(2,2*WHISPER_VOCAB+1)
+}
+
+test "Whisper argmax ignores later NaNs and rejects non-finite maxima" {
+    let logits = Vec.filled<f32>(WHISPER_VOCAB,-1.0)
+    logits[7] = 2.0
+    logits[9] = std.f32.NAN
+    assert whisper_argmax(logits,1) == 7
+    logits[0] = std.f32.NAN
+    assert whisper_argmax(logits,1) == -1
+    logits[0] = std.f32.INFINITY
+    assert whisper_argmax(logits,1) == -1
+    logits[0] = std.f32.NEG_INFINITY
+    assert whisper_argmax(logits,1) == 7
 }
 
 test "Whisper counts unpadded audio at six tokens per second" {
