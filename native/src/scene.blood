@@ -61,6 +61,12 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b-a)*t
 }
 
+fn channel(a: i32, b: i32, t: f32, weight: i32) -> i32 {
+    let x = (a/weight)%256
+    let y = (b/weight)%256
+    std.f32.round(mix(x.to_f32(), y.to_f32(), t)).to_i32()*weight
+}
+
 fn blend(a: i32, b: i32, t: f32) -> i32 {
     // Exact endpoints for in-range RGB24 skip the per-channel mix and round.
     // Out-of-range values keep the masking/recombination path below.
@@ -70,16 +76,7 @@ fn blend(a: i32, b: i32, t: f32) -> i32 {
         if b >= 0 && b <= 0xffffff { return b }
     }
     let f = unit(t)
-    let ar = ((a/65536)%256).to_f32()
-    let ag = ((a/256)%256).to_f32()
-    let ab = (a%256).to_f32()
-    let br = ((b/65536)%256).to_f32()
-    let bg = ((b/256)%256).to_f32()
-    let bb = (b%256).to_f32()
-    let r = std.f32.round(ar+(br-ar)*f).to_i32()
-    let g = std.f32.round(ag+(bg-ag)*f).to_i32()
-    let bl = std.f32.round(ab+(bb-ab)*f).to_i32()
-    r*65536 + g*256 + bl
+    channel(a,b,f,65536) + channel(a,b,f,256) + channel(a,b,f,1)
 }
 
 fn begin(mut out: [f32], height: f32) {
