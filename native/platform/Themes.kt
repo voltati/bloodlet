@@ -6,6 +6,7 @@ import android.widget.Toast
 
 // Android bindings for theme_compile, theme_motion and theme_editor.
 internal const val THEME_BYTES = 65536
+internal val themeLimits by lazy { FloatArray(6).also { check(Core.call(-77,Core.empty,it)==0) } }
 internal val themeLabels by lazy { Core.process(15).split('\u0000') }
 internal val effects by lazy { themeLabels[0].split(' ') }
 internal val effectNames by lazy { themeLabels[1].split(' ') }
@@ -63,13 +64,7 @@ internal class Skin(val json:String) {
     val hasLayers get()=code.size>128
     fun variant(i:Int)=code[112+i].toInt()
     fun sync(s:FloatArray)=Core.call(-52,s,code)
-    fun configure(s:FloatArray) {
-        s[0]=code[0]; s[59]=code[59]
-        code.copyInto(s,91,91,103)
-        code.copyInto(s,104,104,108)
-        s[113]=code[109]
-        code.copyInto(s,116,116,128)
-    }
+    fun configure(s:FloatArray) = check(Core.call(-71,s,code)==0)
     fun draw(c:Canvas,p:Paint,s:FloatArray) {
         if(!hasLayers) return
         val b=frame
@@ -146,7 +141,7 @@ internal class ThemePack private constructor(fields:List<String>) {
     val floating=Skin(fields[2])
     val json=fields[3]
     fun edit(mini:Boolean,action:Int,value:Int=0,text:String="")=
-        ThemePack(Core.process(73,json,text,action,if(mini) 1L else 0L,value).split('\u0000'))
+        ThemePack(Core.process(73,json,text,action,mini.bit.toLong(),value).split('\u0000'))
     companion object {
         fun parse(source:String):ThemePack=parse(source,-1)
         fun parse(source:String,revision:Int):ThemePack {
@@ -164,40 +159,44 @@ internal class ThemeLibrary(private val app:Goccia) {
         app.resources.openRawResource(id).bufferedReader().use { r->ThemePack.parse(r.readText()) }
     }
     val items=mutableListOf<ThemePack>()
-    val current get()=items[app.s[42].toInt()]
+    val selected get()=app.s[42].toInt()
+    val current get()=items[selected]
     var finish=-1
         private set
     init {
         val stored=app.prefs.getString("themeFiles","").orEmpty()
         val revision=app.prefs.getInt("themeCatalog",0)
-        for(file in stored.lineSequence().filter { it.isNotBlank() }) {
-            runCatching { ThemePack.parse(file,revision) }.getOrNull()?.let { items.add(it) }
-        }
+        stored.lineSequence().filter { it.isNotBlank() }.mapNotNull { file->
+            runCatching { ThemePack.parse(file,revision) }.getOrNull()
+        }.take(themeLimits[1].toInt()).toCollection(items)
         val additions=Core.process(17,items.joinToString("\u0000"){it.name},
             presets.joinToString("\u0000"){it.name},revision)
         for(id in additions) items.add(presets[id-'0'])
-        app.s[42]=app.prefs.getInt("themeIndex",0).coerceIn(items.indices).toFloat()
+        check(command(0,app.prefs.getInt("themeIndex",0))==0)
         sync()
     }
+    fun command(op:Int,value:Int)=Core.call(-74,app.s,floatArrayOf(op.toFloat(),items.size.toFloat(),value.toFloat()))
     private fun sync() {
         finish=current.home.sync(app.s)
-        app.s[41]=items.size.toFloat()
-        app.s[44]=current.floating.art.toFloat()
+        check(command(4,current.floating.art)==0)
     }
     fun select(index:Int) {
-        app.s[42]=index.toFloat()
+        if(command(1,index)==0) save()
+    }
+    fun save() {
         sync()
-        app.prefs.edit().putInt("themeIndex",index)
+        app.prefs.edit().putInt("themeIndex",selected)
             .putInt("themeCatalog",Core.process(18).toInt())
             .putString("themeFiles",items.joinToString("\n") { it.json }).apply()
     }
     fun update(action:Int) {
-        val index=app.s[42].toInt()
+        val edit=command(5,action)
+        if(edit<0) return
         try {
-            if(action>21) items[index]=current.edit(false,29,action)
+            if(edit>0) items[selected]=current.edit(false,edit,action)
         } catch(_:IllegalArgumentException) {
             Toast.makeText(app,app.ui("Impossibile aggiornare il tema"),Toast.LENGTH_LONG).show()
         }
-        select(index)
+        save()
     }
 }

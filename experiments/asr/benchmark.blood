@@ -1,0 +1,220 @@
+namespace blood_asr
+
+// Linux x86-64, sherpa-onnx 2.0.4 C API. Resolve every symbol dynamically
+// so the ordinary smoke test only needs ONNX Runtime. See README.md.
+
+shareable extern service Sherpa {
+    @indirect fn create(fp: u64, @ptr cfg: [u64]) -> u64
+    @indirect fn stream(fp: u64, engine: u64) -> u64
+    @indirect fn accept(fp: u64, stream: u64, rate: i32, @ptr samples: [f32], count: i32)
+    @indirect fn decode(fp: u64, engine: u64, stream: u64)
+}
+
+@derive(Copy)
+struct SApi {
+    create: u64
+    destroy: u64
+    stream: u64
+    free_stream: u64
+    accept: u64
+    decode: u64
+    result: u64
+    free_result: u64
+}
+
+fn c_text(address: u64) -> str needs { std.Unsafe } {
+    if address == 0 { return "" }
+    let p = std.ffi.Ptr.from_raw<u8>(address)
+    let data = Vec.new<u8>()
+    for i in 0..8192 {
+        let b = p.read_at(i)
+        if b == 0 { return std.text.from_utf8_lossy(data) }
+        data.push(b)
+    }
+    ""
+}
+
+fn s_open(api: SApi, paths: [str]) -> u64 needs { Sherpa } {
+    // v2.0.4, sherpa-onnx/c-api/c-api.h, LP64 little-endian:
+    // zero-initialize OfflineRecognizerConfig (extra trailing storage).
+    // Unused sections and decoding_method stay zero; c-api.cc lines 702-707
+    // choose greedy_search. The constructor copies all supplied strings.
+    let cfg: [u64; 128] = [0;128]
+    let whisper = paths[3].is_empty()
+    let dim: u64 = if whisper { 80 } else { 128 }
+    cfg[0] = 16000 + dim*4294967296
+    provide { std.mem.Arena } {
+        let tokens = std.ffi.CStr.from_str(paths[0]) catch { std.Malformed { .. } => { return 0 } }
+        let enc = std.ffi.CStr.from_str(paths[1]) catch { std.Malformed { .. } => { return 0 } }
+        let dec = std.ffi.CStr.from_str(paths[2]) catch { std.Malformed { .. } => { return 0 } }
+        let join = std.ffi.CStr.from_str(paths[3]) catch { std.Malformed { .. } => { return 0 } }
+        cfg[13] = tokens.as_ptr()
+        cfg[14] = 2 // int32 num_threads + int32 debug=0
+        cfg[15] = c"cpu".as_ptr()
+        if whisper {
+            cfg[6] = enc.as_ptr()
+            cfg[7] = dec.as_ptr()
+            cfg[8] = c"it".as_ptr()
+            cfg[9] = c"transcribe".as_ptr()
+            cfg[16] = c"whisper".as_ptr()
+        } else {
+            cfg[1] = enc.as_ptr()
+            cfg[2] = dec.as_ptr()
+            cfg[3] = join.as_ptr()
+            cfg[16] = c"nemo_transducer".as_ptr()
+        }
+        Sherpa.create(api.create,cfg)
+    }
+}
+
+fn s_decode(api: SApi, engine: u64, samples: [f32]) -> Option<str> needs { std.Unsafe, Sherpa, Ort } {
+    let stream = Sherpa.stream(api.stream,engine)
+    if stream == 0 { return .None }
+    defer Ort.release(api.free_stream,stream)
+    Sherpa.accept(api.accept,stream,16000,samples,samples.len().to_i32())
+    Sherpa.decode(api.decode,engine,stream)
+    let result = Sherpa.stream(api.result,stream)
+    if result == 0 { return .None }
+    defer Ort.release(api.free_result,result)
+    .Some(c_text(std.ffi.Ptr.from_raw<u64>(result).read()))
+}
+
+struct Times {
+    opened: Vec<u64> = []
+    warm: Vec<u64> = []
+    text: str = ""
+}
+
+fn ms(ns: u64) -> str {
+    std.text.fmt_f64_fixed(ns.to_f64()/1000000.0,3)
+}
+
+fn median_ns(sorted: [u64]) -> u64 {
+    let mid = sorted.len()/2
+    (sorted[mid]+sorted[(sorted.len()-1)/2])/2
+}
+
+fn summary(name: str, mut times: Vec<u64>) -> u64 needs { std.sys.Stdio } {
+    times.sort()
+    let n = times.len()
+    let lo = median_ns(times[0..n/2])
+    let mid = median_ns(times)
+    let hi = median_ns(times[(n+1)/2..n])
+    std.sys.Stdio.eprintln("$name n=$n  median ${ms(mid)} ms, IQR [${ms(lo)}, ${ms(hi)}], range [${ms(times[0])}, ${ms(times[n-1])}]")
+    mid
+}
+
+fn close_one(api: SApi, blood: bool, model: u64) needs { std.Unsafe, Ort } {
+    if blood { asr_close(model) } else { Ort.release(api.destroy,model) }
+}
+
+fn block(api: SApi, paths: [str], samples: [f32], blood: bool, round: u64, mut times: Times)
+        -> bool needs { std.Unsafe, Sherpa, Ort, std.sys.Stdio, std.sys.Clock } {
+    let label = if blood { "Blood" } else { "Sherpa" }
+    let start = std.sys.Clock.now()
+    let model = if blood { asr_open(paths[0],paths[1],paths[2],paths[3],2,true) } else { s_open(api,paths) }
+    let opened = std.sys.Clock.now()-start
+    if model == 0 {
+        std.sys.Stdio.eprintln("$label open FAILED")
+        return false
+    }
+    defer close_one(api,blood,model)
+    let row = "$label round=$round open_ms=${ms(opened)}"
+    if round != 0 { times.opened.push(opened) }
+    // Round zero primes model pages and code for both implementations.
+    // Exclude the first decode after each creation, then count three trials.
+    let n: u64 = if round == 0 { 1 } else { 4 }
+    for k in 0..n {
+        let t = std.sys.Clock.now()
+        let result = if blood { asr_recognize(model,samples) } else { s_decode(api,model,samples) }
+        let elapsed = std.sys.Clock.now()-t
+        let .Some(raw) = result else { return false }
+        let text = raw.trim()
+        let score = italian_words(text)
+        if text.is_empty() || score < 7 {
+            std.sys.Stdio.eprintln("$label bad transcript: $score/10 $text")
+            return false
+        }
+        if times.text.is_empty() {
+            times.text = text.clone()
+            std.sys.Stdio.eprintln("$label $score/10: $text")
+        } else if times.text != text {
+            std.sys.Stdio.eprintln("$label transcript changed: $text")
+            return false
+        }
+        if k == 0 {
+            row.push(" priming_ms=${ms(elapsed)} (excluded) warm_ms:")
+        } else {
+            times.warm.push(elapsed)
+            row.push(" ${ms(elapsed)}")
+        }
+    }
+    std.sys.Stdio.eprintln(row)
+    true
+}
+
+fn compare(api: SApi, name: str, paths: [str], samples: [f32])
+        -> bool needs { std.Unsafe, Sherpa, Ort, std.sys.Stdio, std.sys.Clock } {
+    std.sys.Stdio.eprintln("$name: alternating pairs, round 0 excluded")
+    let b = Times {}
+    let s = Times {}
+    for round in 0u64..7u64 {
+        for blood in [round%2 == 1,round%2 == 0] {
+            let ok = if blood { block(api,paths,samples,true,round,mut b) }
+                     else { block(api,paths,samples,false,round,mut s) }
+            if !ok { return false }
+            let _ = std.mem.trim_heap()
+        }
+    }
+    let bo = summary("$name Blood open",mut b.opened)
+    let so = summary("$name Sherpa open",mut s.opened)
+    let bw = summary("$name Blood warm",mut b.warm)
+    let sw = summary("$name Sherpa warm",mut s.warm)
+    let open_ratio = std.text.fmt_f64_fixed(bo.to_f64()/so.to_f64(),4)
+    let warm_ratio = std.text.fmt_f64_fixed(bw.to_f64()/sw.to_f64(),4)
+    std.sys.Stdio.eprintln("$name Blood/Sherpa time: open $open_ratio, warm $warm_ratio, identical text: ${b.text == s.text}")
+    true
+}
+
+fn bench(whisper: [str], nemo: [str], samples: [f32], choice: str) -> u8
+        needs { std.Unsafe, Sherpa, Ort, std.sys.Stdio, std.sys.Clock } {
+    if choice != "both" && choice != "whisper" && choice != "parakeet" {
+        std.sys.Stdio.eprintln("Expected --benchmark [both|whisper|parakeet]")
+        return 8
+    }
+    let lib = Ort.open(c"libsherpa-onnx-c-api.so",2)
+    if lib == 0 { std.sys.Stdio.eprintln("sherpa-onnx library missing"); return 2 }
+    defer Ort.close(lib)
+    let ort_lib = Ort.open(c"libonnxruntime.so",2)
+    if ort_lib == 0 { std.sys.Stdio.eprintln("ONNX Runtime library missing"); return 3 }
+    defer Ort.close(ort_lib)
+    let get = Ort.symbol(ort_lib,c"OrtGetApiBase")
+    if get == 0 || get != Ort.symbol(lib,c"OrtGetApiBase") {
+        std.sys.Stdio.eprintln("ORT symbols differ")
+        return 4
+    }
+    let version = Ort.symbol(lib,c"SherpaOnnxGetVersionStr")
+    if version == 0 { return 5 }
+    let sv = c_text(Ort.base(version))
+    let ov = c_text(Ort.base(std.ffi.Ptr.from_raw<u64>(Ort.base(get)).read_at(1)))
+    std.sys.Stdio.eprintln("sherpa-onnx=$sv ORT=$ov same OrtGetApiBase=true; CPU 2 threads, ${samples.len()} samples @ 16000 Hz")
+    if sv != "2.0.4" && sv != "v2.0.4" {
+        std.sys.Stdio.eprintln("This benchmark requires sherpa-onnx 2.0.4")
+        return 6
+    }
+    let api = SApi {
+        create:Ort.symbol(lib,c"SherpaOnnxCreateOfflineRecognizer"),
+        destroy:Ort.symbol(lib,c"SherpaOnnxDestroyOfflineRecognizer"),
+        stream:Ort.symbol(lib,c"SherpaOnnxCreateOfflineStream"),
+        free_stream:Ort.symbol(lib,c"SherpaOnnxDestroyOfflineStream"),
+        accept:Ort.symbol(lib,c"SherpaOnnxAcceptWaveformOffline"),
+        decode:Ort.symbol(lib,c"SherpaOnnxDecodeOfflineStream"),
+        result:Ort.symbol(lib,c"SherpaOnnxGetOfflineStreamResult"),
+        free_result:Ort.symbol(lib,c"SherpaOnnxDestroyOfflineRecognizerResult")
+    }
+    if api.create == 0 || api.destroy == 0 || api.stream == 0 || api.free_stream == 0 ||
+       api.accept == 0 || api.decode == 0 || api.result == 0 || api.free_result == 0 { return 7 }
+    if choice != "parakeet" && !compare(api,"Whisper",whisper,samples) { return 9 }
+    if choice != "whisper" && !compare(api,"Parakeet",nemo,samples) { return 10 }
+    0
+}

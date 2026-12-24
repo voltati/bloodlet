@@ -1,0 +1,116 @@
+namespace build_android
+
+test "targets use separate package caches and reject unsafe roots" {
+    assert output_dir("/work/build", "arm")? == "/work/build/blood-arm"
+    assert output_dir("/work/build", "bench-x86")? == "/work/build/blood-x86"
+    assert (try output_dir("/work/build", "x86")).is_err()
+    for path in ["", "/", "../out", "/work/../src"] {
+        assert (try output_dir(path, "arm")).is_err()
+    }
+}
+
+test "the host compiler never overrides Android clang" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH","/usr/bin")
+        std.sys.Env.Test.set("BLOOD_CC","/host/cc")
+        std.sys.Env.Test.set("BLOOD_VECTOR_COMPAT","/unused")
+        std.sys.Env.Test.set("ANDROID_HOME","/sdk")
+        assert ndk_home()? == "/sdk/ndk/28.2.13676358"
+        std.sys.Env.Test.set("ANDROID_NDK_HOME","/custom ndk")
+        let arm = android_env(ndk_home()?,"","")
+        assert arm.contains("PATH=/usr/bin")
+        assert arm.contains("ANDROID_NDK_HOME=/custom ndk")
+        assert !arm.contains("BLOOD_CC=/host/cc")
+        assert !arm.contains("BLOOD_VECTOR_COMPAT=/unused")
+        let x86 = android_env(ndk_home()?,"/build dir/retarget","/vector")
+        assert !x86.contains("BLOOD_CC=/host/cc")
+        assert x86.contains("BLOOD_CC=/build dir/retarget")
+        assert x86.contains("BLOOD_VECTOR_COMPAT=/vector")
+        assert std.sys.Env.var("BLOOD_CC") == .Some("/host/cc")
+    }
+}
+
+test "library names, headers and runtime prefixes match the Android bridge" {
+    let android = Android { blood: "/bin/blood", ndk: "/ndk", out: "/build dir", abi: "/build dir/jni/x86_64" }
+    let audio = library(android,[],"audio","src","goccia")
+    assert audio.cwd == "/build dir/src"
+    assert audio.args.contains("goccia_audio") && audio.args.contains("goccia")
+    assert audio.args.contains("/build dir/audio.h")
+    assert audio.args.contains("/build dir/jni/x86_64/libgoccia_audio.so")
+    let adapter = library(android,[],"jni","bridge","adapter")
+    assert adapter.cwd == "/build dir/bridge"
+    assert adapter.args.contains("goccia_jni") && adapter.args.contains("adapter")
+    assert adapter.args.contains("/build dir/jni.h")
+    assert adapter.args.contains("/build dir/jni/x86_64/libgoccia_jni.so")
+}
+
+test "vector compilation keeps the host compiler and sets its own CPU" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_CC","/host/cc")
+        std.sys.Env.Test.set("BLOOD_CPU","native")
+        let env = vector_env()
+        assert env.contains("BLOOD_CC=/host/cc")
+        assert env.contains("BLOOD_CPU=-march=x86-64-v2")
+        assert !env.contains("BLOOD_CPU=native")
+        assert std.sys.Env.var("BLOOD_CPU") == .Some("native")
+    }
+}
+
+test "vector emission must identify exactly one shard zero" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ir")?
+        std.sys.write_text("/ir/runtime.ll","runtime")?
+        std.sys.write_text("/ir/a-shard_1.ll","other")?
+        let missing: Option<str> = try vector_ir("/ir")
+        assert missing.is_none()
+        std.sys.write_text("/ir/a-shard_0.ll","one")?
+        assert vector_ir("/ir")? == "/ir/a-shard_0.ll"
+        std.sys.write_text("/ir/b-shard_0.ll","two")?
+        let ambiguous: Option<str> = try vector_ir("/ir")
+        assert ambiguous.is_none()
+    }
+}
+
+fn rejected(dirs: [str], dest: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { stage(dirs,dest)?; false } catch { Problem { .. } => true, _ => ? }
+}
+
+test "stage refreshes owned files and preserves unrelated data and caches" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/audio/tool")?
+        std.sys.Fs.make_dir_all("/native/src")?
+        std.sys.write_text("/audio/package.blood","manifest")?
+        std.sys.write_text("/audio/tool/main.blood","host")?
+        std.sys.write_text("/native/src/state.blood","old")?
+        let dirs: Vec<str> = ["/audio", "/native/src"]
+        stage(dirs,"/out/src")?
+        assert !std.sys.Fs.exists("/out/src/main.blood")?
+        assert std.sys.Fs.read_text("/out/src/state.blood")? == "old"
+        std.sys.Fs.make_dir_all("/out/src/.blood")?
+        std.sys.write_text("/out/src/.blood/object","cached")?
+        std.sys.write_text("/out/src/other","keep")?
+        std.sys.Fs.remove("/native/src/state.blood")?
+        std.sys.write_text("/native/src/page.blood","new")?
+        stage(dirs,"/out/src")?
+        assert !std.sys.Fs.exists("/out/src/state.blood")?
+        assert std.sys.Fs.read_text("/out/src/page.blood")? == "new"
+        assert std.sys.Fs.read_text("/out/src/.blood/object")? == "cached"
+        assert std.sys.Fs.read_text("/out/src/other")? == "keep"
+        std.sys.write_text("/out/src/local.blood","private")?
+        assert rejected(dirs,"/out/src")?
+        assert std.sys.Fs.read_text("/out/src/local.blood")? == "private"
+    }
+}
+
+test "staging rejects collisions and redirected destinations" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/source")?
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.write_text("/source/package.blood","one")?
+        std.sys.write_text("/other/package.blood","two")?
+        assert rejected(["/source","/other"],"/out")?
+        std.sys.Fs.symlink("/other","/destination")?
+        assert rejected(["/source"],"/destination")?
+        assert std.sys.Fs.read_text("/other/package.blood")? == "two"
+    }
+}

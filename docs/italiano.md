@@ -22,6 +22,8 @@ In **Impostazioni → Modello**, seleziona **Importa modello ZIP** o trascina un
 
 Il nuovo modello viene selezionato dopo la verifica e sostituisce quello importato in precedenza. Puoi tornare ai modelli integrati in qualsiasi momento.
 
+Per il riconoscimento vocale Bloodlet usa esclusivamente la libreria originale di sherpa-onnx. L’[esperimento di riconoscimento offline](../experiments/asr) esplora la decodifica greedy in Blood con ONNX Runtime e resta escluso dalla compilazione dell’app.
+
 ## Dati e temi
 
 L’audio è elaborato in memoria sul telefono. **Salva cronologia** conserva le ultime 50 trascrizioni. Per eliminare quelle esistenti usa **Svuota cronologia**. Gli appunti di Android sono separati.

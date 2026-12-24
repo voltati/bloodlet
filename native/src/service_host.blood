@@ -1,0 +1,446 @@
+namespace goccia_audio
+
+const SERVICE_FIELD: i32 = -86
+const SERVICE_IME: i32 = -87
+const SERVICE_RESUME: i32 = -88
+const SERVICE_WINDOW: i32 = -89
+const SERVICE_CAPTURE: i32 = -90
+const SERVICE_QUEUE: i32 = -91
+const SERVICE_COMPLETE: i32 = -92
+
+priv fn service_bit(value: f32) -> bool {
+    value == 0.0 || value == 1.0
+}
+
+priv fn service_count(value: f32, maximum: f32) -> bool {
+    value >= 0.0 && value <= maximum && std.f32.floor(value) == value
+}
+
+// Only field attributes cross the bridge. Check them again after refresh,
+// before the host can read any editor text (including a hint).
+priv fn service_field(field: [f32]) -> i32 {
+    if field.len() < 11 { return -1 }
+    for i in 0..11 {
+        if i != 6 && !service_bit(field[i]) { return -1 }
+    }
+    if !service_count(field[6],2.0) { return -1 }
+    if field[10] != 1.0 || field[8] == 1.0 { return 0 }
+    if eligible(field) != 1 { return 0 }
+    if field[9] == 1.0 { return 2 }
+    1
+}
+
+// A missing IME reply is inconclusive. Before commit only a known nonempty
+// field vetoes the write. Afterwards only a known empty field permits a
+// fallback, and then only if a fresh accessibility snapshot still matches.
+priv fn service_ime(reply: [f32], mut selection: [f32]) -> i32 {
+    if reply.len() < 2 || !service_bit(reply[1]) { return -1 }
+    if reply[0] == 3.0 {
+        if reply.len() < 5 { return -1 }
+        for i in 1..5 { if !service_bit(reply[i]) { return -1 } }
+        // Same node, same text and both selection endpoints unchanged.
+        for i in 1..5 { if reply[i] != 1.0 { return 0 } }
+        return 1
+    }
+    if reply.len() < 4 || !service_bit(reply[2]) || !std.f32.is_finite(reply[3]) { return -1 }
+    if std.f32.floor(reply[3]) != reply[3] { return -1 }
+    let known = reply[1] == 1.0
+    if !known && (reply[2] != 0.0 || reply[3] != 0.0) { return -1 }
+    let empty = reply[2] == 1.0 && reply[3] <= 0.0
+    if reply[0] == 1.0 { return if known && !empty { 0 } else { 1 } }
+    if reply[0] == 2.0 { return if known && empty { 1 } else { 2 } }
+    if reply[0] != 0.0 || selection.len() < 6 { return -1 }
+    if !service_count(selection[0],16777215.0) || !service_bit(selection[3]) { return -1 }
+    if selection[4] != 1.0 || selection[5] != -2.0 { return -1 }
+    for i in 1..3 {
+        if !std.f32.is_finite(selection[i]) || std.f32.floor(selection[i]) != selection[i] { return -1 }
+    }
+    selection[5] = if !known { -1.0 } else if empty { 1.0 } else { 0.0 }
+    inspect_selection(mut selection)
+}
+
+priv fn service_overlay_state(s: [f32]) -> bool {
+    if s.len() < 64 || !service_bit(s[AUTOMATIC]) || !service_bit(s[CONNECTED]) { return false }
+    service_bit(s[VISIBLE]) && service_bit(s[FLOATING]) && service_bit(s[EDITING])
+}
+
+// Handler.hasCallbacks is unavailable on API 28 (-1). Replace the pending
+// callback there; on newer versions retain its original deadline.
+priv fn service_resume(mut s: [f32], mut p: [f32]) -> i32 {
+    if !service_overlay_state(s) || p.len() < 6 { return -1 }
+    for i in 0..4 { if !service_bit(p[i]) { return -1 } }
+    if p[5] != -1.0 && !service_bit(p[5]) { return -1 }
+    let action = service_event(mut s,mut p)
+    if action != 2 { return action }
+    if p[5] == 1.0 { return 3 }
+    if p[5] == -1.0 { return 4 }
+    2
+}
+
+// Callbacks see the current view and window state, even if an animation or
+// a post was requested by an earlier recording.
+priv fn service_window(mut s: [f32], mut p: [f32]) -> i32 {
+    if !service_overlay_state(s) || p.len() < 23 || !service_bit(p[22]) || !service_bit(p[EXPANDED]) { return -1 }
+    if !service_count(s[PHASE],DECODING) { return -1 }
+    let active = p[22] == 1.0
+    if p[21] == 0.0 {
+        if !service_count(s[FLOAT_SIZE],3.0) || !service_bit(s[FOLLOW]) || !std.f32.is_finite(s[30]) { return -1 }
+        if !service_bit(p[MODERN]) || p[SCREEN_W] <= 0.0 || p[SCREEN_H] <= 0.0 || p[DENSITY] <= 0.0 { return -1 }
+        for i in 0..8 { if !std.f32.is_finite(p[i]) { return -1 } }
+        let layout = host_policy(HOST_WINDOW,mut s,mut p)
+        if layout == 1 && !active { return 4 }
+        return layout
+    }
+    if p[21] == 1.0 {
+        if !active { return 0 }
+        p[EXPANDED] = 0.0
+        return 1
+    }
+    if p[21] == 2.0 {
+        if !active { return 0 }
+        return host_policy(HOST_COLLAPSED,mut s,mut p)
+    }
+    if p[21] == 3.0 {
+        if !active { return 0 }
+        return if p[EXPANDED] == 1.0 { 2 } else { 1 }
+    }
+    -1
+}
+
+// The capture worker owns the queue until it posts completion. Only the
+// volatile stop/discard signals cross threads while the recorder is live.
+const FUTURE_COUNT: u64 = QUEUE_SIZE
+const FIELD_WRITTEN: u64 = QUEUE_SIZE+1
+const DISCARD_SIGNAL: u64 = QUEUE_SIZE+2
+
+priv fn service_session(q: [f32]) -> bool {
+    if q.len() <= DISCARD_SIGNAL { return false }
+    if !service_bit(q[FROM_OVERLAY]) || !service_bit(q[DIRECT_INSERT]) { return false }
+    if !service_bit(q[QUEUE_ABORT]) || !service_bit(q[QUEUE_ERROR]) || !service_bit(q[QUEUE_BLANK]) { return false }
+    if !service_count(q[QUEUE_PHASE],ABORTED) || !service_count(q[ENQUEUED],MAX_SEGMENTS.to_f32()) { return false }
+    if !service_count(q[FUTURE_COUNT],MAX_SEGMENTS.to_f32()) { return false }
+    if !service_count(q[COLLECTED],q[ENQUEUED]) || !service_count(q[ACCOUNTED],(RATE*DURATION).to_f32()) { return false }
+    if q[QUEUE_PHASE] == RESOLVED && q[COLLECTED] != q[ENQUEUED] { return false }
+    if !service_bit(q[CURRENT_FOCUS]) || !service_bit(q[ORIGINAL_FIELD]) { return false }
+    service_bit(q[FIELD_WRITTEN]) && service_bit(q[DISCARD_SIGNAL])
+}
+
+// Events: 0 initial focus, 1 mic released, 2 take future, 3 resolved
+// target, 4 final discard check, 5 elapsed second on the main looper.
+// Use the original capture plan throughout, even if a preference changes.
+// The caller binds the mic read directly to NEXT_READ from block(); there
+// is no second bridge crossing per audio block.
+priv fn service_capture(mut q: [f32], p: [f32]) -> i32 {
+    if p.len() < 2 { return -1 }
+    if p[0] == 5.0 {
+        // Only this posted timer callback runs against the UI state.
+        if q.len() < 64 || !service_count(p[1],DURATION.to_f32()) { return -1 }
+        q[SECONDS] = p[1]
+        return 0
+    }
+    if !service_session(q) || !service_bit(p[1]) { return -1 }
+    if p[0] == 0.0 {
+        if q[QUEUE_PHASE] != CAPTURING || q[ENQUEUED] != 0.0 { return -1 }
+        if q[FROM_OVERLAY] == 0.0 { return 0 }
+        if p[1] == 0.0 {
+            let _ = queue_cancel(mut q)
+            return session_result(q)
+        }
+        return q[DIRECT_INSERT].to_i32()
+    }
+    if p[0] == 1.0 {
+        if q[QUEUE_PHASE] != CAPTURING || p.len() < 4 || !service_bit(p[2]) { return -1 }
+        if !service_count(p[3],next_read(0).to_f32()) { return -1 }
+        if p[2] == 1.0 { return queue_cancel(mut q) }
+        if p[1] == 0.0 && p[3] != 0.0 { return -1 }
+        return 62
+    }
+    if p[0] == 2.0 {
+        if p[1] == 1.0 { return queue_cancel(mut q) }
+        return take_segment(mut q)
+    }
+    if p[0] == 3.0 {
+        if p.len() < 7 { return -1 }
+        for i in 2..7 { if !service_bit(p[i]) { return -1 } }
+        q[QUEUE_BLANK] = p[2]
+        q[CURRENT_FOCUS] = if p[3] == 1.0 && p[4] == 1.0 { 1.0 } else { 0.0 }
+        q[ORIGINAL_FIELD] = if p[5] == 1.0 && p[6] == 1.0 { 1.0 } else { 0.0 }
+    } else if p[0] != 4.0 { return -1 }
+    // Sample discard again immediately before the Android write. A prior
+    // focus-loss cancellation must survive a later false discard signal.
+    if p[1] == 1.0 { return queue_cancel(mut q) }
+    check_target(mut q)
+}
+
+// A zero length is the explicit drain request. A JVM future must exist
+// for each previously accepted segment before accepting more audio.
+priv fn service_queue(mut q: [f32], c: [f32]) -> i32 {
+    if !service_session(q) || c.len() < 16 || q[FUTURE_COUNT] != q[ENQUEUED] { return -1 }
+    if !service_count(q[CURRENT_LENGTH],CHUNK.to_f32()) || !service_count(c[USED],CHUNK.to_f32()) { return -1 }
+    if !service_count(c[TOTAL],(RATE*DURATION).to_f32()) { return -1 }
+    if q[CURRENT_LENGTH] == 0.0 { return drain_queue(mut q,c) }
+    queue_add(mut q,c)
+}
+
+priv fn service_complete(mut s: [f32], mut q: [f32]) -> i32 {
+    if s.len() < 64 || !service_session(q) { return -1 }
+    if q[DISCARD_SIGNAL] == 1.0 { let _ = queue_cancel(mut q) }
+    s[28] = q[FIELD_WRITTEN]
+    session_result(q)
+}
+
+fn service_host(op: i32, mut state: [f32], mut buffer: [f32]) -> i32 {
+    match op {
+        SERVICE_FIELD => service_field(state),
+        SERVICE_IME => service_ime(state,mut buffer),
+        SERVICE_RESUME => service_resume(mut state,mut buffer),
+        SERVICE_WINDOW => service_window(mut state,mut buffer),
+        SERVICE_CAPTURE => service_capture(mut state,buffer),
+        SERVICE_QUEUE => service_queue(mut state,buffer),
+        SERVICE_COMPLETE => service_complete(mut state,mut buffer),
+        _ => -1
+    }
+}
+
+test "service host rejects unknown operations, truncated packets and invalid flags" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 23] = [0.0; 23]
+    let empty: Vec<f32> = []
+    for i in 86..93 {
+        assert service_host(-i.to_i32(),mut empty,mut p) == -1
+    }
+    assert service_host(-85,mut s,mut p) == -1
+    assert service_host(-93,mut s,mut p) == -1
+    assert service_host(-86,mut s[0..10],mut p) == -1
+    assert service_host(-87,mut s,mut p[0..5]) == -1
+    assert service_host(-88,mut s,mut p[0..5]) == -1
+    assert service_host(-89,mut s,mut p[0..22]) == -1
+    assert service_host(-90,mut s,mut empty) == -1
+    assert service_host(-91,mut s,mut p[0..15]) == -1
+    assert service_host(-92,mut s,mut p[0..18]) == -1
+    s[3] = 0.5
+    assert service_host(-86,mut s,mut empty) == -1
+    p[5] = 2.0
+    assert service_host(-88,mut s,mut p) == -1
+    p[0] = 9.0
+    assert service_host(-90,mut s,mut p) == -1
+}
+
+test "service host checks all field permissions before reading text and suppresses hints" {
+    let f: [f32; 11] = [1.0,1.0,1.0,0.0,1.0,1.0,0.0,0.0,0.0,0.0,1.0]
+    let empty: Vec<f32> = []
+    assert service_host(-86,mut f,mut empty) == 1
+    f[9] = 1.0
+    assert service_host(-86,mut f,mut empty) == 2
+    let required: [u64; 8] = [0,1,2,3,4,5,8,10]
+    for i in required {
+        f[i] = 1.0-f[i]
+        assert service_host(-86,mut f,mut empty) == 0
+        f[i] = 1.0-f[i]
+    }
+    f[6] = 1.0
+    assert service_host(-86,mut f,mut empty) == 0
+    f[7] = 1.0
+    assert service_host(-86,mut f,mut empty) == 2
+    f[6] = 2.0
+    assert service_host(-86,mut f,mut empty) == 0
+    f[6] = 1.5
+    assert service_host(-86,mut f,mut empty) == -1
+}
+
+test "service host distinguishes absent, empty and occupied IME replies across commit" {
+    let input: [f32; 4] = [1.0,1.0,0.0,1.0]
+    assert connection_allowed(input) == 1
+    let passwords: [i32; 4] = [0x81,0x91,0xe1,0x12]
+    for value in passwords {
+        input[3] = value.to_f32()
+        assert connection_allowed(input) == 0
+    }
+    let reply: [f32; 4] = [0.0,0.0,0.0,0.0]
+    let sel: [f32; 6] = [0.0,0.0,0.0,0.0,1.0,-2.0]
+    assert service_host(-87,mut reply,mut sel) == 3 && sel[5] == -1.0
+    reply[1] = 1.0
+    sel[5] = -2.0
+    assert service_host(-87,mut reply,mut sel) == 0 && sel[5] == 0.0
+    reply[2] = 1.0
+    sel[5] = -2.0
+    assert service_host(-87,mut reply,mut sel) == 3 && sel[5] == 1.0
+    for stage in 1..3 {
+        reply[0] = stage.to_f32()
+        reply[1] = 1.0
+        reply[2] = 1.0
+        reply[3] = -1.0
+        assert service_host(-87,mut reply,mut sel) == 1
+        let occupied: i32 = if stage == 1 { 0 } else { 2 }
+        reply[3] = 1.0
+        assert service_host(-87,mut reply,mut sel) == occupied
+        reply[2] = 0.0
+        reply[3] = 0.0
+        assert service_host(-87,mut reply,mut sel) == occupied
+        reply[1] = 0.0
+        assert service_host(-87,mut reply,mut sel) == stage.to_i32()
+    }
+    let unchanged: [f32; 5] = [3.0,1.0,1.0,1.0,1.0]
+    assert service_host(-87,mut unchanged,mut sel) == 1
+    for i in 1..5 {
+        unchanged[i] = 0.0
+        assert service_host(-87,mut unchanged,mut sel) == 0
+        unchanged[i] = 1.0
+    }
+}
+
+test "service host coalesces overlay checks without moving modern deadlines" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 6] = [0.0,1.0,1.0,0.0,0.0,0.0]
+    s[AUTOMATIC] = 1.0
+    s[CONNECTED] = 1.0
+    assert service_host(-88,mut s,mut p) == 2 && p[4] == 90.0
+    p[5] = 1.0
+    assert service_host(-88,mut s,mut p) == 3
+    s[FLOATING] = 1.0
+    p[5] = -1.0
+    assert service_host(-88,mut s,mut p) == 4 && p[4] == 32.0
+    p[3] = 1.0
+    assert service_host(-88,mut s,mut p) == 3
+    s[VISIBLE] = 1.0
+    p[2] = 0.0
+    assert service_host(-88,mut s,mut p) == 1
+    p[0] = 1.0
+    assert service_host(-88,mut s,mut p) == 0
+}
+
+test "service host rejects stale overlay callbacks and restores the hit region after collapse" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 23] = [0.0; 23]
+    p[SCREEN_W] = 1080.0
+    p[SCREEN_H] = 2200.0
+    p[DENSITY] = 3.0
+    assert service_host(-89,mut s,mut p) == 0
+    s[AUTOMATIC] = 1.0
+    s[CONNECTED] = 1.0
+    assert service_host(-89,mut s,mut p) == 4
+    p[22] = 1.0
+    assert service_host(-89,mut s,mut p) == 1
+    s[EDITING] = 1.0
+    s[FLOATING] = 1.0
+    s[PHASE] = LISTENING
+    assert service_host(-89,mut s,mut p) == 2 && p[EXPANDED] == 1.0
+    p[21] = 2.0
+    assert service_host(-89,mut s,mut p) == 0
+    s[PHASE] = IDLE
+    s[FLOATING] = 0.0
+    p[21] = 0.0
+    assert service_host(-89,mut s,mut p) == 3
+    p[22] = 0.0
+    for event in 1..4 {
+        p[21] = event.to_f32()
+        assert service_host(-89,mut s,mut p) == 0 && p[EXPANDED] == 1.0
+    }
+    p[22] = 1.0
+    assert service_host(-89,mut s,mut p) == 2
+    p[21] = 2.0
+    assert service_host(-89,mut s,mut p) == 1
+    p[21] = 3.0
+    assert service_host(-89,mut s,mut p) == 1
+    p[21] = 1.0
+    p[EXPANDED] = 1.0
+    assert service_host(-89,mut s,mut p) == 1 && p[EXPANDED] == 0.0
+}
+
+test "service host distinguishes capture origin, manual stop, cancellation and timeout" {
+    let s: [f32; 64] = [0.0; 64]
+    let q: [f32; 19] = [0.0; 19]
+    let event: [f32; 4] = [0.0; 4]
+    assert capture_plan(s,mut q) == 0
+    assert service_host(-90,mut q,mut event) == 0
+    s[FLOATING] = 1.0
+    s[CONNECTED] = 1.0
+    assert capture_plan(s,mut q) == 0
+    assert service_host(-90,mut q,mut event) == 57 && q[QUEUE_PHASE] == ABORTED
+    assert capture_plan(s,mut q) == 0
+    event[1] = 1.0
+    assert service_host(-90,mut q,mut event) == 0
+    s[DIRECT] = 1.0
+    assert capture_plan(s,mut q) == 0
+    assert service_host(-90,mut q,mut event) == 1
+    event[0] = 1.0
+    event[3] = 480.0
+    assert service_host(-90,mut q,mut event) == 62
+    event[1] = 0.0
+    assert service_host(-90,mut q,mut event) == -1
+    event[3] = 0.0
+    assert service_host(-90,mut q,mut event) == 62
+    event[2] = 1.0
+    assert service_host(-90,mut q,mut event) == 0
+    assert service_host(-92,mut s,mut q) == 57
+    event[0] = 5.0
+    event[1] = 120.0
+    assert service_host(-90,mut s,mut event) == 0 && s[SECONDS] == 120.0
+    event[1] = 121.0
+    assert service_host(-90,mut s,mut event) == -1 && s[SECONDS] == 120.0
+}
+
+test "service host pairs segment futures, drains in order and reports a successful insertion" {
+    let s: [f32; 64] = [0.0; 64]
+    let q: [f32; 19] = [0.0; 19]
+    let c: [f32; 16] = [0.0; 16]
+    s[FLOATING] = 1.0
+    s[CONNECTED] = 1.0
+    s[DIRECT] = 1.0
+    assert capture_plan(s,mut q) == 0
+    c[TOTAL] = 420000.0
+    c[USED] = 100000.0
+    q[CURRENT_LENGTH] = 320000.0
+    assert service_host(-91,mut q,mut c) == 0
+    q[CURRENT_LENGTH] = 100000.0
+    c[USED] = 0.0
+    assert service_host(-91,mut q,mut c) == -1 && q[ENQUEUED] == 1.0
+    q[FUTURE_COUNT] = 1.0
+    assert service_host(-91,mut q,mut c) == 1
+    q[CURRENT_LENGTH] = 0.0
+    assert service_host(-91,mut q,mut c) == -1 && q[QUEUE_PHASE] == CAPTURING
+    q[FUTURE_COUNT] = 2.0
+    assert service_host(-91,mut q,mut c) == 2
+    let event: [f32; 7] = [2.0,0.0,0.0,1.0,1.0,1.0,1.0]
+    assert service_host(-90,mut q,mut event) == 1
+    assert service_host(-90,mut q,mut event) == 2
+    assert service_host(-90,mut q,mut event) == 0
+    event[0] = 3.0
+    assert service_host(-90,mut q,mut event) == 1
+    event[0] = 4.0
+    assert service_host(-90,mut q,mut event) == 1
+    q[FIELD_WRITTEN] = 1.0
+    assert service_host(-92,mut s,mut q) == 54 && s[28] == 1.0
+}
+
+test "service host keeps discard sticky through drain, focus loss, insertion and UI delivery" {
+    let s: [f32; 64] = [0.0; 64]
+    for missing in 1..7 {
+        let q: [f32; 19] = [0.0; 19]
+        q[FROM_OVERLAY] = 1.0
+        q[DIRECT_INSERT] = 1.0
+        q[QUEUE_PHASE] = RESOLVED
+        let event: [f32; 7] = [3.0,0.0,0.0,1.0,1.0,1.0,1.0]
+        event[missing] = 1.0-event[missing]
+        assert service_host(-90,mut q,mut event) == 0
+        event[0] = 4.0
+        event[1] = 0.0
+        assert service_host(-90,mut q,mut event) == 0
+        let expected: i32 = if missing == 2 { 56 } else if missing >= 5 { 54 } else { 57 }
+        assert service_host(-92,mut s,mut q) == expected
+    }
+    for stage in 2..5 {
+        let q: [f32; 19] = [0.0; 19]
+        q[QUEUE_PHASE] = if stage == 2 { DRAINING } else { RESOLVED }
+        let event: [f32; 7] = [stage.to_f32(),1.0,0.0,1.0,1.0,1.0,1.0]
+        assert service_host(-90,mut q,mut event) == 0
+        assert service_host(-92,mut s,mut q) == 57
+    }
+    let q: [f32; 19] = [0.0; 19]
+    q[QUEUE_ERROR] = 1.0
+    assert service_host(-92,mut s,mut q) == 63
+    q[QUEUE_PHASE] = DRAINING
+    assert service_host(-92,mut s,mut q) == 55
+    q[DISCARD_SIGNAL] = 1.0
+    assert service_host(-92,mut s,mut q) == 57
+}

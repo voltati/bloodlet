@@ -1,0 +1,173 @@
+namespace retarget
+
+// Blood 0.0.19 emits Android IR for ARM64. Only emulator builds use this
+// BLOOD_CC driver; full LTO discards unused ARM-specific library functions.
+priv struct Problem { message: str }
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { Problem } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { fail Problem { message: "Set $name for the x86_64 benchmark" } }
+    value
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info = try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => return false,
+        e => fail e,
+    }
+    info.kind is .File
+}
+
+// POSIX shlex.split with comments disabled. Quoted segments concatenate,
+// including an empty argument; no shell expansion is performed.
+priv fn split_response(text: str) -> Vec<str> fails { std.Malformed } {
+    let args = Vec.new<str>()
+    let word = std.bytes.Bytes.new()
+    let quote = 0u8
+    let active = false
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        i += 1
+        if quote == 0 && (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if active {
+                args.push(word.to_str()?)
+                word.clear()
+                active = false
+            }
+            continue
+        }
+        active = true
+        if quote == 0 && (c == '\'' || c == '"') {
+            quote = c
+        } else if quote != 0 && c == quote {
+            quote = 0
+        } else if c == '\\' && quote != '\'' {
+            if i == text.len() { fail std.Malformed { at: i } }
+            let next = text.byte(i)
+            if quote == '"' && next != '"' && next != '\\' { word.push_byte(c) }
+            word.push_byte(next)
+            i += 1
+        } else {
+            word.push_byte(c)
+        }
+    }
+    if quote != 0 { fail std.Malformed { at: i } }
+    if active { args.push(word.to_str()?) }
+    args
+}
+
+priv fn is_response(arg: str) -> bool {
+    arg.starts_with("@") && arg.ends_with(".rsp")
+}
+
+priv fn expand(mut out: Vec<str>, arg: str, depth: u64)
+    needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    if is_response(arg) {
+        let path = arg[1..].clone()
+        if depth >= 16 { fail Problem { message: "Too many nested response files: $path" } }
+        let words = try {
+            split_response(std.sys.Fs.read_text(path)?)?
+        } catch {
+            std.Malformed { at } => fail Problem { message: "Invalid response file $path at byte $at" },
+            e => fail e,
+        }
+        for word in words { expand(mut out, word, depth + 1)? }
+    } else if arg == "--target=aarch64-unknown-linux-android28" {
+        out.push("--target=x86_64-unknown-linux-android28")
+    } else {
+        out.push(arg.clone())
+    }
+}
+
+// Match complete LLVM identifiers so an unsupported overload cannot become
+// a plausible but unresolved bench_* symbol.
+priv fn rewrite(ir: str) -> str fails { Problem } {
+    let out = ""
+    let from = 0u64
+    let prefix = "@llvm.aarch64.neon."
+    while from < ir.len() {
+        let .Some(start) = std.text.find_sub_in(ir, from, ir.len(), prefix) else { break }
+        let end = start + prefix.len()
+        while end < ir.len() {
+            let c = ir.byte(end)
+            if !std.text.is_ascii_alnum(c) && c != '_' && c != '.' && c != '-' && c != '$' { break }
+            end += 1
+        }
+        let name: view str = ir[start..end]
+        out.push(ir[from..start])
+        if name == "@llvm.aarch64.neon.addp.v16i8" {
+            out.push("@bench_pairwise")
+        } else if name == "@llvm.aarch64.neon.tbl1.v16i8" {
+            out.push("@bench_lookup")
+        } else {
+            fail Problem { message: "Unknown NEON intrinsic: $name" }
+        }
+        from = end
+    }
+    out.push(ir[from..])
+    out
+}
+
+priv fn invoke(clang: str, move args: Vec<str>, capture: bool) -> (u8, str)
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(clang)
+    cmd.args = move args
+    cmd.stderr = .Inherit
+    if !capture { cmd.stdout = .Inherit }
+    let result = std.sys.Process.run_status(cmd)?
+    let code: u8 = match result.status {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 1,
+    }
+    (code, result.stdout)
+}
+
+priv fn link(clang: str, move args: Vec<str>, move compat: str) -> u8
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Problem } {
+    let scratch = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "retarget")?
+    defer std.r#test.TempDir.close(move scratch)?
+    for i in 0..args.len() {
+        if i > 0 && args[i - 1] == "-o" { continue }
+        let name = args[i].clone()
+        if !name.ends_with(".o") || !is_file(name)? { continue }
+        let bytes = std.sys.Fs.read(name)?
+        if std.bytes.find(bytes, 0, bytes.len(), "aarch64.neon.") == bytes.len() { continue }
+
+        // The compiler owns these cached objects. Redirect only this link
+        // to private copies and remove them on every return or failure.
+        let (code, ir) = invoke(clang, ["-S", "-emit-llvm", "-x", "ir", name, "-o", "-"], true)?
+        if code != 0 { return code }
+        let path = scratch.join("$i.ll")?
+        std.sys.write_text(path, rewrite(ir)?)?
+        args[i] = move path
+    }
+    args.push(move compat)
+    invoke(clang, move args, false)?.0
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, Problem } {
+    let ndk = required("ANDROID_NDK_HOME")?
+    let clang = std.path.join(ndk, "toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang")
+    let raw = std.os.args()
+    let app = !raw.is_empty() && is_response(raw[0]) && is_file("library.blood")?
+    let args: Vec<str> = if app { ["-O3", "-fPIC", "-flto=full"] } else { ["-flto=full"] }
+    for arg in raw { expand(mut args, arg, 0)? }
+    if app { return link(clang, move args, required("BLOOD_VECTOR_COMPAT")?)? }
+    invoke(clang, move args, false)?.0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let error = try {
+        return run()?
+    } catch {
+        Problem { message } => message,
+        std.sys.IoError { kind, path } => "$path: ${kind.message()}",
+    }
+    std.sys.Stdio.eprintln("retarget: $error")
+    1
+}

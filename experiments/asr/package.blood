@@ -1,0 +1,8 @@
+Package {
+    name: "blood_asr"
+    ffi: Ffi {
+        symbols: ["@indirect", "calloc", "free",
+                  "dlopen", "dlclose", "dlsym", "fopen", "fread", "ferror", "fclose"]
+        common: Link { libs: ["dl"] }
+    }
+}

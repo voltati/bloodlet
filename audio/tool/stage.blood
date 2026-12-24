@@ -1,0 +1,75 @@
+namespace build_android
+
+struct Problem { message: str }
+
+// Each variant has its own source tree, including its own Blood object store.
+fn output_dir(root: str, target: str) -> str fails { Problem } {
+    if !std.path.is_abs(root) || std.path.normalize(root) != root || std.path.is_root(root) {
+        fail Problem { message: "Expected an absolute build directory, got $root" }
+    }
+    match target {
+        "arm" => "$root/blood-arm",
+        "bench-x86" => "$root/blood-x86",
+        _ => fail Problem { message: "Unknown Android target: $target" }
+    }
+}
+
+fn directory(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    std.sys.Fs.make_dir_all(path)?
+    if std.sys.Fs.resolve(path)? != path {
+        fail Problem { message: "Refusing to stage through a symlink: $path" }
+    }
+}
+
+// Only top-level Blood files belong to a library. Nested packages are host tools.
+fn stage(sources: [str], dest: str) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let files = Map.new<str,str>()
+    for source in sources {
+        for entry in std.sys.Fs.list(source)? {
+            if entry.name.starts_with(".") || !entry.name.ends_with(".blood") { continue }
+            if !(entry.kind is .File) || files.contains(entry.name) {
+                fail Problem { message: "Invalid or duplicate source: $source/${entry.name}" }
+            }
+            files.insert(entry.name.clone(), "$source/${entry.name}")
+        }
+    }
+    if !files.contains("package.blood") {
+        fail Problem { message: "Missing package.blood for $dest" }
+    }
+    directory(dest)?
+    let manifest = "$dest/.staged-sources"
+    let previous = if std.sys.Fs.exists(manifest)? {
+        if !(std.sys.Fs.lstat(manifest)?.kind is .File) {
+            fail Problem { message: "Invalid staging manifest: $manifest" }
+        }
+        let contents = std.sys.Fs.read(manifest)?
+        let text = try { std.text.from_utf8(contents)? } catch {
+            std.Malformed { .. } => fail Problem { message: "Invalid staging manifest: $manifest" }
+        }
+        text.lines()
+    } else { Vec.new<str>() }
+    for entry in std.sys.Fs.list(dest)? {
+        if entry.name == ".blood" && !(entry.kind is .Dir) {
+            fail Problem { message: "Invalid compiler cache: $dest/.blood" }
+        }
+        if entry.name.starts_with(".") || !entry.name.ends_with(".blood") { continue }
+        let path = "$dest/${entry.name}"
+        if !(entry.kind is .File) || (!files.contains(entry.name) && !previous.contains(entry.name)) {
+            fail Problem { message: "Unexpected file in generated package: $path" }
+        }
+        // Never interpret manifest text as a path or recursively clear the output.
+        if !files.contains(entry.name) { std.sys.Fs.remove(path)? }
+    }
+    let names = files.keys_view()
+    let recorded = ""
+    for name in names {
+        let path = "$dest/$name"
+        let .Some(source) = files.lookup(name) else { continue }
+        let data = std.sys.Fs.read(source)?
+        if !std.sys.Fs.exists(path)? || std.sys.Fs.read(path)? != data {
+            std.sys.Fs.write_atomic(path,data)?
+        }
+        recorded.push("$name\n")
+    }
+    std.sys.Fs.write_atomic(manifest,recorded)?
+}

@@ -1,0 +1,59 @@
+namespace blood_asr
+
+test "Whisper rejects partial tables and joins byte pieces before decoding Unicode" {
+    // A renumbered excerpt exercises split scalars without loading model assets.
+    let data = "YQ== 0\nYg== 1\nAA== 2\nCQ== 3\nCg== 4\nfw== 5\nwK8= 6\n7aCA 7\n9JCAgA== 8\nIENpYW8= 9\nww== 10\nqQ== 11\n4oI= 12\nrA== 13\n8J8= 14\nmA== 15\ngA== 16\nIA== 17"
+    assert model_tokens(data,true,51865).is_empty()
+    assert model_tokens(data,true,18).is_empty()
+    assert model_tokens(data,true,std.u64.MAX).is_empty()
+    let tokens = read_asr_tokens(data,true,18)?
+    assert tokens.len() == 18
+    let text = asr_text(tokens,[50258,9,17,10,11,17,12,13,17,14,15,16,17,50256,50257])
+    assert std.bytes.to_str(text)? == "Ciao é € 😀"
+    assert std.bytes.to_str(asr_text(tokens,[9,11,17,10,9,14,15]))? == "Ciao Ciao"
+    let ids: Vec<i32> = [-1,3,0,2,5,0,4,3,6,7,8,1,2147483647,3]
+    assert std.bytes.to_str(asr_text(tokens,ids))? == "aa b"
+    assert asr_text(tokens,[-1,2,3,4,5,6,7,8,50256]).is_empty()
+    assert asr_text([],ids).is_empty()
+    for bad in ["YQ= 0","Yh== 0","Y@== 0","= 0"] {
+        let invalid = try { read_asr_tokens(bad,true,1)? } catch {
+            std.Malformed { .. } | std.Overflow { .. } => []
+        }
+        assert invalid.is_empty()
+    }
+}
+
+test "NeMo honors explicit IDs, SentencePiece boundaries and RNNT repeats" {
+    let data = "<unk> 0\n<|it|> 1\n<pad> 2\n▁C 3\no 5\nia\t4\n, 6\n▁ca 7\nff 8\nè 9\n▁ 10\n2 11\n€ 12\n! 13\n<blk> 14\n"
+    let tokens = model_tokens(data,false,15)
+    assert tokens.len() == 15
+    let text = asr_text(tokens,[0,1,2,3,4,14,5,6,7,8,9,10,11,14,11,12,13,14])
+    assert std.bytes.to_str(text)? == "Ciao, caffè 22€!"
+    assert asr_text(tokens,[0,1,2,10,14]).is_empty()
+}
+
+test "NeMo uses the graph vocabulary including its final blank" {
+    let compound = model_tokens("▁un▁po' 0\n<blk> 1",false,2)
+    assert compound.len() == 2 && compound[1].size == 0
+    assert std.bytes.to_str(asr_text(compound,[0]))? == "un po'"
+    let data = "<blk> 3\r\n▁per 0\r\nché 1\r\n? 2"
+    let tokens = model_tokens(data,false,4)
+    assert tokens.len() == 4 && tokens[3].size == 0
+    assert std.bytes.to_str(asr_text(tokens,[3,0,1,2,3]))? == "perché?"
+    for vocab in [0u64,1,3,5,131074,std.u64.MAX] {
+        assert model_tokens(data,false,vocab).is_empty()
+    }
+    assert model_tokens("<blk> 0",false,1).is_empty()
+}
+
+test "NeMo rejects incomplete tables, malformed IDs, misplaced blanks and invalid pieces" {
+    for data in ["", "<blk> 1", "a 0\n<blk> 1\nb 0", "a 2\n<blk> 1", "a -1\n<blk> 1",
+                 "a 0x\n<blk> 1", "a 18446744073709551616\n<blk> 1", " 0\n<blk> 1",
+                 "a\n<blk> 1", "a 0\nb 1", "<blk> 0\na 1", "<blk> 0\n<blk> 1",
+                 "a 0\n<blk> 1\n\n", "a\0b 0\n<blk> 1",
+                 "012345678901234567890123456789012345678901234567 0\n<blk> 1"] {
+        assert model_tokens(data,false,2).is_empty()
+    }
+    let bad: Vec<u8> = [255,' ','0','\n','<','b','l','k','>',' ','1']
+    assert model_tokens(bad,false,2).is_empty()
+}

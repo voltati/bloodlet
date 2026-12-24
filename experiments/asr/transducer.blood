@@ -1,0 +1,141 @@
+namespace blood_asr
+
+// Batch size one, greedy decoding. Semantics follow sherpa-onnx's NeMo
+// greedy decoder (Xiaomi, Apache-2.0). The prediction network only advances
+// on a nonblank; the acoustic clock is independent for TDT.
+fn best_index(scores: [f32]) -> u64 {
+    let best: u64 = 0
+    for i in 1..scores.len() {
+        if scores[i] > scores[best] { best = i }
+    }
+    best
+}
+
+fn time_step(blank: bool, durations: [f32], mut emitted: u64) -> u64 {
+    let delta: u64 = if durations.is_empty() { 0 } else { best_index(durations) }
+    let limit: u64 = if durations.is_empty() { 10 } else { 5 }
+    if !blank { emitted += 1 }
+    if delta > 0 || blank || emitted >= limit {
+        emitted = 0
+        return std.num.max(1,delta)
+    }
+    0
+}
+
+// Predictor output occupies [prediction, length, hidden, cell]. Consume
+// the previous states only after Run returns, including on error.
+fn predict(r: Asr, id: i32, mut state: [u64]) -> bool needs { std.Unsafe, Ort } {
+    let token = ort_i32(r,[1,1],[id])
+    let length = ort_i32(r,[1],[1])
+    let next: [u64; 4] = [0;4]
+    let ok = ort_run(r,r.decoder,[token,length,state[2],state[3]],mut next)
+    ort_drop(r,token)
+    ort_drop(r,length)
+    ort_free(r,mut state)
+    for i in 0..4 { state[i] = next[i] }
+    ok
+}
+
+fn encoded_length(r: Asr, tensor: u64) -> u64 needs { std.Unsafe, Ort } {
+    let info = ort_get(r,65,tensor)
+    if info == 0 { return 0 }
+    let release = ort(r,99)
+    defer Ort.release(release,info)
+    if ort_get(r,64,info) != 1 { return 0 }
+    let raw = ort_get(r,51,tensor)
+    if raw == 0 { return 0 }
+    let count = match ort_type(r,info) {
+        7 => std.ffi.Ptr.from_raw<i64>(raw).read(),
+        6 => std.ffi.Ptr.from_raw<i32>(raw).read().to_i64(),
+        _ => { return 0 }
+    }
+    if count < 1 || count > 2600 { return 0 }
+    count.to_u64()
+}
+
+fn join_frame(r: Asr, frame: u64, prediction: u64) -> Vec<f32> needs { std.Unsafe, Ort } {
+    let out: [u64; 1] = [0]
+    if !ort_run(r,r.joiner,[frame,prediction],mut out) { return [] }
+    let scores = ort_read(r,out[0],r.vocab+r.durations)
+    ort_drop(r,out[0])
+    scores
+}
+
+fn greedy_frames(r: Asr, encoded: [f32], length: u64, mut state: [u64]) -> Vec<i32> needs { std.Unsafe, Ort } {
+    let stride = encoded.len()/r.width
+    if length == 0 || length > stride || stride*r.width != encoded.len() { return [-1] }
+    let blank = (r.vocab-1).to_i32()
+    if !predict(r,blank,mut state) { return [-1] }
+    let column = Vec.with_capacity<f32>(r.width)
+    let ids = Vec.new<i32>()
+    let t: u64 = 0
+    while t < length {
+        column.clear()
+        for i in 0..r.width { column.push(encoded[i*stride+t]) }
+        let frame = ort_floats(r,[1,r.width.to_i64(),1],column)
+        if frame == 0 { return [-1] }
+        defer ort_drop(r,frame)
+        let emitted: u64 = 0
+        loop {
+            let scores = join_frame(r,frame,state[0])
+            if scores.len() != r.vocab+r.durations { return [-1] }
+            let id = best_index(scores[0..r.vocab]).to_i32()
+            let skip = time_step(id == blank,scores[r.vocab..scores.len()],mut emitted)
+            if id != blank {
+                ids.push(id)
+                if !predict(r,id,mut state) { return [-1] }
+            }
+            if skip > 0 {
+                t += skip
+                break
+            }
+        }
+    }
+    ids
+}
+
+fn nemo_decode(r: Asr, samples: [f32]) -> Vec<i32> needs { std.Unsafe, Ort } {
+    let features = nemo_features(samples,r.bands)
+    let count = features.len()/r.bands
+    if count == 0 || count > 2600 || count*r.bands != features.len() { return [-1] }
+    // The encoder takes [batch, channels, time], not interleaved frames.
+    let input = Vec.with_capacity<f32>(features.len())
+    for i in 0..r.bands {
+        for t in 0..count { input.push(features[t*r.bands+i]) }
+    }
+    let x = ort_floats(r,[1,r.bands.to_i64(),count.to_i64()],input)
+    let n = ort_i64(r,[1],[count.to_i64()])
+    let out: [u64; 2] = [0;2]
+    let ok = ort_run(r,r.encoder,[x,n],mut out)
+    ort_drop(r,x)
+    ort_drop(r,n)
+    if !ok { return [-1] }
+    let length = encoded_length(r,out[1])
+    let encoded = ort_read(r,out[0],r.width*count)
+    ort_free(r,mut out)
+    let shape: [i64; 3] = [r.layers,1,r.hidden]
+    let state: [u64; 4] = [0,0,ort_zeros(r,shape),ort_zeros(r,shape)]
+    let ids = greedy_frames(r,encoded,length,mut state)
+    ort_free(r,mut state)
+    ids
+}
+
+test "TDT always advances on blank and bounds consecutive zero duration tokens" {
+    let emitted: u64 = 0
+    assert best_index([-1.0,2.0,2.0]) == 1
+    for i in 0..4 { assert time_step(false,[1.0,0.0],mut emitted) == 0 }
+    assert time_step(false,[1.0,0.0],mut emitted) == 1
+    assert emitted == 0
+    assert time_step(true,[2.0,0.0],mut emitted) == 1
+    assert time_step(true,[0.0,1.0,3.0],mut emitted) == 2
+    assert time_step(false,[0.0,1.0,3.0],mut emitted) == 2
+    assert emitted == 0
+}
+
+test "RNN-T has no duration branch and permits up to ten emissions" {
+    let emitted: u64 = 0
+    let none: Vec<f32> = []
+    for i in 0..9 { assert time_step(false,none,mut emitted) == 0 }
+    assert time_step(false,none,mut emitted) == 1
+    assert time_step(true,none,mut emitted) == 1
+}

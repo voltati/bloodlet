@@ -16,7 +16,8 @@ internal val Boolean.bit get()=if(this) 1f else 0f
 class Goccia:Application() {
     val main=Handler(Looper.getMainLooper())
     val io=Executors.newSingleThreadExecutor()
-    val prefs by lazy { getSharedPreferences("goccia",MODE_PRIVATE) }
+    private val storage=Core.process(111).split('\u0000')
+    val prefs by lazy { getSharedPreferences(storage[0],MODE_PRIVATE) }
     val chrome by lazy { BitmapFactory.decodeResource(resources,R.drawable.chrome) }
     var activity:MainActivity?=null
     @Volatile var inserter:InsertService?=null
@@ -27,22 +28,23 @@ class Goccia:Application() {
     internal val themes by lazy { ThemeLibrary(this) }
     var s=FloatArray(64)
         private set
-    private val keys=Array(10){ Core.string(100+it) }
+    private val keys=storage.drop(5).chunked(3)
     private var notes=listOf<List<String>>()
     private var result=listOf<String>()
-    private var archive="[]"
+    private var archive=storage[2]
     private var catalog=""
     private var matches=listOf<List<String>>()
     private var query=""
-    val selected get()=prefs.getStringSet(Core.string(119,s),emptySet()).orEmpty()
+    private val selectionKey get()=Core.string(119,s)
+    val selected get()=prefs.getStringSet(selectionKey,emptySet()).orEmpty()
     override fun onCreate() {
         super.onCreate()
         if(Application.getProcessName().endsWith(":model_probe")) return
         val saved=prefs.all
-        val values=FloatArray(512)
+        val values=FloatArray(storage[4].toInt())
         var k=0
-        for(key in keys.drop(1)) {
-            val v=saved[key]?.toString().orEmpty().take(32)
+        for((key,_,_) in keys) {
+            val v=saved[key]?.toString().orEmpty().take(storage[3].toInt())
             values[k++]=v.length.toFloat()
             v.forEach { values[k++]=it.code.toFloat() }
         }
@@ -55,14 +57,14 @@ class Goccia:Application() {
             Core.highlights.prepareToDraw()
             if(!glassFirst) Core.glass.prepareToDraw()
         }
-        archive=prefs.getString("notes","[]") ?: "[]"
+        archive=prefs.getString(storage[1],storage[2]) ?: storage[2]
         store(0)
     }
     private fun save() {
         val edit=prefs.edit()
-        for(i in 1..9) {
-            val v=Core.string(110+i,s)
-            if(v=="true" || v=="false") edit.putBoolean(keys[i],v.toBoolean()) else edit.putString(keys[i],v)
+        for((key,type,id) in keys) {
+            val v=Core.string(id.toInt(),s)
+            if(type=="boolean") edit.putBoolean(key,v.toBoolean()) else edit.putString(key,v)
         }
         edit.apply()
     }
@@ -72,7 +74,7 @@ class Goccia:Application() {
         val values=raw.split('\u0000')
         notes=values.drop(1).dropLast(1).chunked(3)
         if(Core.call(-66,s,floatArrayOf(op.toFloat(),notes.size.toFloat()))==1) {
-            archive=values.first(); prefs.edit().putString("notes",archive).apply()
+            archive=values.first(); prefs.edit().putString(storage[1],archive).apply()
         }
     }
     private fun info(n:List<String>):String {
@@ -104,15 +106,14 @@ class Goccia:Application() {
                 it.loadLabel(packageManager).toString().replace('\u0000',' ')+"\u0000"+it.activityInfo.packageName
             }
             val index=Core.process(11,names,packageName)
-            main.post { catalog=index; s[26]=0f; filter(query) }
+            main.post { catalog=index; filter(query,true) }
         }
     }
-    fun filter(term:String) {
+    fun filter(term:String,loaded:Boolean=false) {
         query=term.replace('\u0000',' ')
         matches=Core.process(5,catalog,query+"\u0000"+selected.joinToString("\u0000")).split('\u0000').dropLast(1).chunked(3)
         if(s.size<matches.size+64) s=s.copyOf(matches.size+64)
-        matches.forEachIndexed { i,p->s[64+i]=p[2].toFloat() }
-        s[19]=matches.size.toFloat()
+        Core.call(-94,s,floatArrayOf(loaded.bit)+FloatArray(matches.size){matches[it][2].toFloat()})
         refresh()
     }
     fun icon(view:ImageView,index:Int) {
@@ -132,13 +133,13 @@ class Goccia:Application() {
         if(next>0) event(next)
     }
     fun event(action:Int,text:String="") {
-        val p=floatArrayOf(action.toFloat(),(checkSelfPermission(RECORD_AUDIO)==0).bit,(inserter!=null).bit)
-        val effect=Core.call(-60,s,p)
+        val p=floatArrayOf(action.toFloat(),(checkSelfPermission(RECORD_AUDIO)==0).bit,(inserter!=null).bit,0f)
+        val effect=Core.call(-93,s,p)
         val index=s[18].toInt()
+        if(effect==25) themes.update(action)
+        if(p[3]==1f) save()
         when(effect) {
             1 -> activity?.finish()
-            2 -> save()
-            25 -> { themes.update(action); save() }
             26 -> { activity?.openThemes(); return }
             27 -> { activity?.chooseColor(); return }
             28 -> { activity?.pickModel(); return }
@@ -146,9 +147,9 @@ class Goccia:Application() {
             3 -> activity?.requestPermissions(arrayOf(RECORD_AUDIO),1)
             4 -> speech.start()
             5,6 -> { speech.cancelled=effect==6; speech.stop=true }
-            7 -> { save(); activity?.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-            8 -> { save(); inserter?.resumeOverlay() }
-            9 -> { save(); stopService(Intent(this,BubbleService::class.java)) }
+            7 -> activity?.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            8 -> inserter?.resumeOverlay()
+            9 -> stopService(Intent(this,BubbleService::class.java))
             10 -> result=notes[index]
             11 -> copy(this.text(index))
             12 -> store(2)
@@ -156,7 +157,7 @@ class Goccia:Application() {
             14 -> loadApps()
             15 -> {
                 val next=Core.process(12,selected.joinToString("\u0000"),matches[index][0],s[9].toInt())
-                prefs.edit().putStringSet(Core.string(119,s),next.split('\u0000').dropLast(1).toSet()).apply()
+                prefs.edit().putStringSet(selectionKey,next.split('\u0000').dropLast(1).toSet()).apply()
                 filter(query); return
             }
             16,17,18,20 -> message(effect)
@@ -169,7 +170,7 @@ class Goccia:Application() {
             21 -> { message(21); activity?.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:$packageName"))) }
             22 -> return
             23 -> message(22)
-            24 -> { save(); filter(query); return }
+            24 -> { filter(query); return }
         }
         refresh()
     }

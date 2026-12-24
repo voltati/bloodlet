@@ -1,0 +1,93 @@
+namespace blood_asr
+
+// Native integration test (Blood excludes *_tests.blood from `run`).
+// From this package, with libonnxruntime.so on the Linux loader path:
+// LD_LIBRARY_PATH=/path/to/ort blood run --dev blood_asr.main -- ../..
+// The argument is the Bloodlet root. Missing models, PCM or ORT fail the run.
+fn italian_words(text: str) -> u64 {
+    let letters = ""
+    for ch in text.chars() {
+        if std.text.is_alphabetic(ch) { letters.push_char(std.text.lower_char(ch)) }
+        else { letters.push(" ") }
+    }
+    let actual = letters.split(" ")
+    let count: u64 = 0
+    for word in ["ciao","oggi","è","una","bella","giornata","grazie","per","il","messaggio"] {
+        if actual.contains(word) { count += 1 }
+    }
+    count
+}
+
+test "Italian smoke score counts distinct whole words including accents" {
+    assert italian_words("Ciao! CIAO, oggi È una bella giornata. Grazie per il messaggio.") == 10
+    assert italian_words("ciao ciao illeciti perciò") == 1
+}
+
+fn smoke_model(label: str, paths: [str], samples: [f32]) -> bool needs { std.Unsafe, Ort, std.sys.Stdio } {
+    let handle = asr_open(paths[0],paths[1],paths[2],paths[3],2,true)
+    if handle == 0 {
+        std.sys.Stdio.eprintln("$label: open failed")
+        return false
+    }
+    defer asr_close(handle)
+    if handle%8 != 0 { return false }
+    let .Some(text) = asr_recognize(handle,samples) else {
+        std.sys.Stdio.eprintln("$label: decode failed")
+        return false
+    }
+    let score = italian_words(text)
+    std.sys.Stdio.eprintln("$label: $score/10: $text")
+    score >= 7
+}
+
+fn smoke_import(label: str, paths: [str], samples: [f32])
+        -> bool needs { std.Unsafe, Ort, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("asr")?
+    defer std.r#test.TempDir.close(move dir)?
+    let imported = Vec.new<str>()
+    for i in 0..paths.len() {
+        if paths[i].is_empty() { imported.push(""); continue }
+        let name = dir.join("part-$i")?
+        std.sys.Fs.symlink(paths[i],name)?
+        imported.push(name)
+    }
+    let ok = smoke_model("$label (import)",imported,samples)
+    let bad_decoder = if imported[3].is_empty() { 1u64 } else { 3u64 }
+    let wrong = asr_open(imported[0],imported[1],imported[bad_decoder],imported[3],2,true)
+    if wrong != 0 {
+        asr_close(wrong)
+        std.sys.Stdio.eprintln("$label: accepted incompatible decoder")
+        return false
+    }
+    ok
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let mode = std.sys.Env.arg(1) ?? ""
+    if !mode.is_empty() && mode != "--benchmark" {
+        std.sys.Stdio.eprintln("Usage: blood_asr.main ROOT [--benchmark [both|whisper|parakeet]]")
+        return 1
+    }
+    let root = std.sys.Fs.resolve(std.sys.Env.arg(0) ?? "../..")?
+    let pcm = std.sys.Fs.read_regular_bounded("$root/app/src/androidTest/assets/italiano.pcm",832000)?
+    if pcm.len() == 0 || pcm.len()%2 != 0 { return 1 }
+    let samples = Vec.with_capacity<f32>(pcm.len()/2)
+    for i in 0..pcm.len()/2 { samples.push(std.bytes.load_i16_le(pcm,2*i).to_f32()/32768.0) }
+    let w = "$root/app/src/main/assets/tiny/tiny"
+    let p = "$root/app/src/main/assets/parakeet"
+    let whisper: Vec<str> = ["$w-tokens.txt","$w-encoder.int8.onnx","$w-decoder.int8.onnx",""]
+    let nemo: Vec<str> = ["$p/tokens.txt","$p/encoder.int8.onnx","$p/decoder.int8.onnx","$p/joiner.int8.onnx"]
+    provide { std.Unsafe } {
+        provide { Ort } {
+            if mode == "--benchmark" {
+                provide { Sherpa } { return bench(whisper,nemo,samples,std.sys.Env.arg(2) ?? "both") }
+            }
+            let a = smoke_model("Whisper",whisper,samples)
+            let b = smoke_model("NeMo",nemo,samples)
+            if !a || !b { return 1 }
+            let c = smoke_import("Whisper",whisper,samples)?
+            let d = smoke_import("NeMo",nemo,samples)?
+            if c && d { 0 } else { 1 }
+        }
+    }
+}

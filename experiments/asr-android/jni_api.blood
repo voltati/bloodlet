@@ -1,0 +1,124 @@
+namespace blood_asr
+
+// JNI 1.6, arm64-v8a and x86_64. All references and jvalue slots are 64 bits.
+// Only global references may outlive the native method that created them.
+shareable extern service AsrJvm {
+    @indirect fn find(fp: u64, env: u64, name: std.ffi.CStr) -> u64
+    @indirect fn throw_new(fp: u64, env: u64, cls: u64, message: std.ffi.CStr) -> i32
+    @indirect fn pending(fp: u64, env: u64) -> u8
+    @indirect fn ref(fp: u64, env: u64, obj: u64) -> u64
+    @indirect fn drop_ref(fp: u64, env: u64, obj: u64)
+    @indirect fn id(fp: u64, env: u64, cls: u64, name: std.ffi.CStr, sig: std.ffi.CStr) -> u64
+    @indirect fn field(fp: u64, env: u64, obj: u64, id: u64) -> u64
+    @indirect fn int_field(fp: u64, env: u64, obj: u64, id: u64) -> i32
+    @indirect fn length(fp: u64, env: u64, obj: u64) -> i32
+    @indirect fn chars(fp: u64, env: u64, text: u64, start: i32, n: i32, @ptr mut out: [u16])
+    @indirect fn floats(fp: u64, env: u64, array: u64, start: i32, n: i32, @ptr mut out: [f32])
+    @indirect fn string(fp: u64, env: u64, @ptr data: [u16], n: i32) -> u64
+    @indirect fn strings(fp: u64, env: u64, n: i32, cls: u64, initial: u64) -> u64
+    @indirect fn array(fp: u64, env: u64, n: i32) -> u64
+    @indirect fn construct(fp: u64, env: u64, cls: u64, init: u64, @ptr args: [u64]) -> u64
+}
+
+fn jni_slot(env: u64, index: u64) -> u64 needs { std.Unsafe } {
+    let table = std.ffi.Ptr.from_raw<u64>(env).read()
+    std.ffi.Ptr.from_raw<u64>(table).read_at(index)
+}
+
+fn jni_pending(env: u64) -> bool needs { std.Unsafe, AsrJvm } {
+    AsrJvm.pending(jni_slot(env,228),env) != 0
+}
+
+fn jni_error(env: u64, message: std.ffi.CStr) needs { std.Unsafe, AsrJvm } {
+    if env == 0 || jni_pending(env) { return }
+    let cls = AsrJvm.find(jni_slot(env,6),env,c"java/lang/IllegalStateException")
+    if cls != 0 { let _ = AsrJvm.throw_new(jni_slot(env,14),env,cls,message) }
+}
+
+fn jni_field_id(env: u64, obj: u64, name: std.ffi.CStr, sig: std.ffi.CStr)
+        -> Option<u64> needs { std.Unsafe, AsrJvm } {
+    if obj == 0 { return .None }
+    let cls = AsrJvm.ref(jni_slot(env,31),env,obj) // GetObjectClass
+    if cls == 0 { return .None }
+    let id = AsrJvm.id(jni_slot(env,94),env,cls,name,sig)
+    AsrJvm.drop_ref(jni_slot(env,23),env,cls)
+    if id == 0 { return .None }
+    .Some(id)
+}
+
+fn jni_object(env: u64, obj: u64, name: std.ffi.CStr, sig: std.ffi.CStr)
+        -> Option<u64> needs { std.Unsafe, AsrJvm } {
+    let id = jni_field_id(env,obj,name,sig)?
+    let value = AsrJvm.field(jni_slot(env,95),env,obj,id)
+    if value == 0 { return .None }
+    .Some(value)
+}
+
+// JNI's *UTF* methods use modified UTF-8. Use UTF-16 in both directions
+// so paths and transcripts can include supplementary characters.
+fn jni_text(env: u64, obj: u64, name: std.ffi.CStr) -> Option<str> needs { std.Unsafe, AsrJvm } {
+    let text = jni_object(env,obj,name,c"Ljava/lang/String;")?
+    let n = AsrJvm.length(jni_slot(env,164),env,text)
+    if n == 0 { return .Some("") }
+    let units = Vec.filled<u16>(n.to_u64(),0)
+    AsrJvm.chars(jni_slot(env,220),env,text,0,n,mut units)
+    if jni_pending(env) { return .None }
+    let value = try { std.utf16.utf16_to_utf8_strict(units)? } catch {
+        std.Malformed { .. } => { return .None }
+    }
+    if value.contains("\0") { return .None }
+    .Some(value)
+}
+
+// Speech.kt populates exactly one of these two config objects. Compatibility
+// belongs to asr_open, including for probes and imported files.
+fn jni_open_file(env: u64, config: u64) -> Option<u64> needs { std.Unsafe, AsrJvm } {
+    let model = jni_object(env,config,c"modelConfig",c"Lcom/k2fsa/sherpa/onnx/OfflineModelConfig;")?
+    let tokens = jni_text(env,model,c"tokens")?
+    let id = jni_field_id(env,model,c"numThreads",c"I")?
+    let threads = AsrJvm.int_field(jni_slot(env,100),env,model,id)
+    let transducer = jni_object(env,model,c"transducer",c"Lcom/k2fsa/sherpa/onnx/OfflineTransducerModelConfig;")?
+    let encoder = jni_text(env,transducer,c"encoder")?
+    if !encoder.is_empty() {
+        let decoder = jni_text(env,transducer,c"decoder")?
+        let joiner = jni_text(env,transducer,c"joiner")?
+        return .Some(asr_open(tokens,encoder,decoder,joiner,threads,false))
+    }
+    let whisper = jni_object(env,model,c"whisper",c"Lcom/k2fsa/sherpa/onnx/OfflineWhisperModelConfig;")?
+    let enc = jni_text(env,whisper,c"encoder")?
+    let dec = jni_text(env,whisper,c"decoder")?
+    let language = jni_text(env,whisper,c"language")?
+    .Some(asr_open(tokens,enc,dec,"",threads,language == "it"))
+}
+
+fn jni_string(env: u64, text: str) -> u64 needs { std.Unsafe, AsrJvm } {
+    let units = std.utf16.utf8_to_utf16(text)
+    let n = units.len()
+    if n > 2147483647 { return 0 }
+    if n == 0 { units.push(0) }
+    AsrJvm.string(jni_slot(env,163),env,units,n.to_i32())
+}
+
+// OfflineRecognizerResult's primary constructor requires all eight values.
+// The app consumes text only; the engine doesn't supply timing or token data.
+fn jni_result(env: u64, text: str) -> u64 needs { std.Unsafe, AsrJvm } {
+    let cls = AsrJvm.find(jni_slot(env,6),env,c"com/k2fsa/sherpa/onnx/OfflineRecognizerResult")
+    if cls == 0 { return 0 }
+    let init = AsrJvm.id(jni_slot(env,33),env,cls,c"<init>",
+        c"(Ljava/lang/String;[Ljava/lang/String;[FLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[F[I)V")
+    if init == 0 { return 0 }
+    let transcript = jni_string(env,text)
+    if transcript == 0 { return 0 }
+    let empty = jni_string(env,"")
+    if empty == 0 { return 0 }
+    let strings = AsrJvm.find(jni_slot(env,6),env,c"java/lang/String")
+    if strings == 0 { return 0 }
+    let tokens = AsrJvm.strings(jni_slot(env,172),env,0,strings,0)
+    if tokens == 0 { return 0 }
+    let times = AsrJvm.array(jni_slot(env,181),env,0)
+    if times == 0 { return 0 }
+    let words = AsrJvm.array(jni_slot(env,179),env,0)
+    if words == 0 { return 0 }
+    let args = [transcript,tokens,times,empty,empty,empty,times,words]
+    AsrJvm.construct(jni_slot(env,30),env,cls,init,args)
+}

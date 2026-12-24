@@ -1,0 +1,4 @@
+Package {
+    name: "loc"
+    entry: "loc.main"
+}

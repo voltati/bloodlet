@@ -31,23 +31,24 @@ class InsertService:AccessibilityService() {
         if(e!=null) resumeOverlay(e)
     }
     fun resumeOverlay(event:AccessibilityEvent?=null) {
-        val p=floatArrayOf((app.bubble!=null).bit,app.s[23],(event!=null).bit,(event?.packageName==packageName).bit,0f)
+        val p=floatArrayOf((app.bubble!=null).bit,app.s[23],(event!=null).bit,(event?.packageName==packageName).bit,0f,
+            if(Build.VERSION.SDK_INT>=29) app.main.hasCallbacks(check).bit else -1f)
         if(event==null) p[1]=(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==0).bit
-        when(Core.call(-29,app.s,p)) {
+        when(Core.call(-88,app.s,p)) {
             1 -> runCatching { startForegroundService(Intent(this,BubbleService::class.java)) }.onFailure { app.message(24) }
-            2 -> {
-                if(Build.VERSION.SDK_INT<29) app.main.removeCallbacks(check)
-                if(Build.VERSION.SDK_INT<29 || !app.main.hasCallbacks(check)) app.main.postDelayed(check,p[4].toLong())
-            }
+            2 -> app.main.postDelayed(check,p[4].toLong())
+            4 -> { app.main.removeCallbacks(check); app.main.postDelayed(check,p[4].toLong()) }
             0 -> { app.main.removeCallbacks(check); app.bubble?.sync() }
         }
     }
+    private fun field(n:AccessibilityNodeInfo,ready:Boolean):Int {
+        val id=n.packageName?.toString().orEmpty()
+        return Core.call(-86,floatArrayOf(id.isNotEmpty().bit,n.isEditable.bit,n.isEnabled.bit,n.isPassword.bit,
+            n.isVisibleToUser.bit,n.isFocused.bit,app.s[9],(id in app.selected).bit,(id==packageName).bit,
+            n.isShowingHintText.bit,ready.bit),Core.empty)
+    }
     fun focusedEditor():AccessibilityNodeInfo?=runCatching {
-        val n=findFocus(FOCUS_INPUT) ?: return null
-        val id=n.packageName?.toString() ?: return null
-        val p=floatArrayOf((id.isNotEmpty() && id!=packageName).bit,n.isEditable.bit,n.isEnabled.bit,
-            n.isPassword.bit,n.isVisibleToUser.bit,n.isFocused.bit,app.s[9],(id in app.selected).bit)
-        n.takeIf { Core.call(-22,p,Core.empty)==1 }
+        findFocus(FOCUS_INPUT)?.takeIf { field(it,true)>0 }
     }.getOrNull()
     @android.annotation.TargetApi(33)
     private fun connection(n:AccessibilityNodeInfo):InputMethod.AccessibilityInputConnection? {
@@ -57,19 +58,25 @@ class InsertService:AccessibilityService() {
             n.isPassword.bit,(info.inputType and 0xfff).toFloat())
         return ime.currentInputConnection?.takeIf { Core.call(-23,p,Core.empty)==1 }
     }
-    private fun InputMethod.AccessibilityInputConnection.empty()=
-        getSurroundingText(1,1,0)?.let { it.text.isEmpty() && it.offset<=0 }
+    @android.annotation.TargetApi(33)
+    private fun InputMethod.AccessibilityInputConnection?.probe(stage:Float,selection:FloatArray=Core.empty):Int {
+        val reply=this?.getSurroundingText(1,1,0)
+        return Core.call(-87,floatArrayOf(stage,(reply!=null).bit,reply?.text?.isEmpty()?.bit ?: 0f,
+            reply?.offset?.toFloat() ?: 0f),selection)
+    }
     data class Snapshot(val node:AccessibilityNodeInfo,val content:String,val start:Int,val end:Int)
     fun snapshot():Snapshot? {
         val n=focusedEditor() ?: return null
-        if(!n.refresh() || !n.isFocused || n.isPassword || !n.isEditable || !n.isVisibleToUser || !n.isEnabled) return null
-        val old=if(n.isShowingHintText) "" else n.text?.toString().orEmpty()
+        val old=when(field(n,n.refresh())) {
+            1 -> n.text?.toString().orEmpty()
+            2 -> ""
+            else -> return null
+        }
         val p=floatArrayOf(old.length.toFloat(),n.textSelectionStart.toFloat(),n.textSelectionEnd.toFloat(),
             (old==n.hintText?.toString()).bit,(Build.VERSION.SDK_INT>=33).bit,-2f)
         var result=Core.call(-24,p,Core.empty)
         if(result==2 && Build.VERSION.SDK_INT>=33) {
-            p[5]=connection(n)?.empty()?.bit ?: -1f
-            result=Core.call(-24,p,Core.empty)
+            result=connection(n).probe(0f,p)
         }
         return when(result) { 1->Snapshot(n,old,p[1].toInt(),p[2].toInt()); 3->Snapshot(n,"",0,0); else->null }
     }
@@ -83,12 +90,19 @@ class InsertService:AccessibilityService() {
             phrase.unitAt(0),phrase.unitAt(1),phrase.unitAt(phrase.lastIndex),phrase.unitAt(phrase.lastIndex-1),
             old.unitAt(b),old.unitAt(b+1))
         val mode=Core.call(-25,p,Core.empty)
-        if(mode==0) return false
+        if(mode !in 1..2) return false
         if(mode==2 && Build.VERSION.SDK_INT>=33) connection(n)?.let {
-            if(it.empty()==false) return false
+            if(it.probe(1f)!=1) return false
             it.commitText(phrase,1,null)
-            if(it.empty()!=true) return true
-            if(snapshot()!=before) return false
+            when(it.probe(2f)) {
+                2 -> return true
+                1 -> {
+                    val after=snapshot()
+                    if(Core.call(-87,floatArrayOf(3f,(after?.node==before.node).bit,(after?.content==before.content).bit,
+                        (after?.start==before.start).bit,(after?.end==before.end).bit),Core.empty)!=1) return false
+                }
+                else -> return false
+            }
         }
         val next=old.replaceRange(a,b," ".repeat(p[0].toInt())+phrase+" ".repeat(p[1].toInt()))
         if(!n.performAction(ACTION_SET_TEXT,Bundle().apply { putCharSequence(ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,next) })) return false
@@ -104,7 +118,7 @@ class BubbleService:Service() {
     private val app get()=application as Goccia
     private val view by lazy { LiquidButton(this,true) }
     private lateinit var wm:WindowManager
-    private val p=FloatArray(21)
+    private val p=FloatArray(23)
     private val window=LayoutParams(LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCH_MODAL or LayoutParams.FLAG_HARDWARE_ACCELERATED,
         PixelFormat.TRANSLUCENT).apply { gravity=Gravity.TOP or Gravity.LEFT }
@@ -134,10 +148,14 @@ class BubbleService:Service() {
         if(intent?.action=="close") app.event(60)
         return START_NOT_STICKY
     }
-    private fun detach() {
+    private fun windowEvent(stage:Float,active:Boolean):Int {
+        p[21]=stage; p[22]=active.bit
+        return Core.call(-89,app.s,p)
+    }
+    private fun detach(current:Boolean=true) {
+        if(windowEvent(1f,current)!=1) return
         if(view.parent!=null) wm.removeViewImmediate(view)
         app.prefs.edit().putFloat("x",p[6]).putFloat("y",p[7]).apply()
-        p[20]=0f
     }
     fun sync() {
         val screen=resources.displayMetrics
@@ -145,31 +163,33 @@ class BubbleService:Service() {
         p[5]=(Build.VERSION.SDK_INT>=33).bit
         if(Build.VERSION.SDK_INT>=30) p[3]=wm.currentWindowMetrics.windowInsets.getInsets(
             WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top.toFloat()
-        val layout=Core.call(-63,app.s,p)
+        val layout=windowEvent(0f,view.parent!=null)
         when(layout) {
             0 -> return stopSelf()
             1 -> {
-                if(view.parent!=null) {
-                    if(Build.VERSION.SDK_INT>=33) view.rootSurfaceControl?.setTouchableRegion(Region())
-                    view.hide { if(app.bubble===this) detach() }
-                }
+                if(Build.VERSION.SDK_INT>=33) view.rootSurfaceControl?.setTouchableRegion(Region())
+                view.hide { detach(app.bubble===this) }
                 return
             }
+            2,3 -> Unit
+            else -> return
         }
         window.width=p[11].toInt(); window.height=p[12].toInt()
         window.x=p[13].toInt(); window.y=p[14].toInt()
         view.anchor=p[15]; view.sync()
         view.collapsed=if(layout==3) {
-            { if(app.bubble===this && Core.call(-64,app.s,p)==1) sync() }
+            { if(windowEvent(2f,app.bubble===this)==1) sync() }
         } else null
         try {
             val first=view.parent==null
             if(first) wm.addView(view,window) else wm.updateViewLayout(view,window)
             view.reveal(first)
             if(Build.VERSION.SDK_INT>=33) view.post {
-                if(!view.isEnabled) return@post
-                view.rootSurfaceControl?.setTouchableRegion(if(p[20]==1f) null else
-                    Region(p[16].toInt(),p[17].toInt(),p[18].toInt(),p[19].toInt()))
+                when(windowEvent(3f,view.isEnabled)) {
+                    1 -> view.rootSurfaceControl?.setTouchableRegion(
+                        Region(p[16].toInt(),p[17].toInt(),p[18].toInt(),p[19].toInt()))
+                    2 -> view.rootSurfaceControl?.setTouchableRegion(null)
+                }
             }
         } catch(e:WindowManager.BadTokenException) { stopSelf() } catch(e:SecurityException) { stopSelf() }
     }

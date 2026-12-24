@@ -1,0 +1,284 @@
+namespace blood_asr
+
+// ONNX Runtime's append-only OrtApi table, API 17. All slots below are
+// from onnxruntime_c_api.h. Only 64-bit Android and Linux ABIs are used.
+// The runtime owns all tensor storage, including the recurrent caches.
+shareable extern service Ort {
+    fn alloc(count: u64, size: u64) -> u64 = "calloc"
+    fn free(p: u64) = "free"
+    fn open(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn symbol(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn close(lib: u64) -> i32 = "dlclose"
+    fn file(path: std.ffi.CStr, mode: std.ffi.CStr) -> u64 = "fopen"
+    fn read_file(@ptr mut dst: [u8], size: u64, count: u64, file: u64) -> u64 = "fread"
+    fn file_error(file: u64) -> i32 = "ferror"
+    fn close_file(file: u64) -> i32 = "fclose"
+    @indirect fn base(fp: u64) -> u64
+    @indirect fn api(fp: u64, version: u32) -> u64
+    @indirect fn release(fp: u64, handle: u64)
+    @indirect fn create(fp: u64, @ptr mut out: [u64]) -> u64
+    @indirect fn env(fp: u64, level: i32, name: std.ffi.CStr, @ptr mut out: [u64]) -> u64
+    @indirect fn set(fp: u64, options: u64, n: i32) -> u64
+    @indirect fn session(fp: u64, env: u64, path: std.ffi.CStr, opts: u64, @ptr mut out: [u64]) -> u64
+    @indirect fn get(fp: u64, obj: u64, @ptr mut out: [u64]) -> u64
+    @indirect fn port(fp: u64, session: u64, index: u64, @ptr mut out: [u64]) -> u64
+    @indirect fn kind(fp: u64, obj: u64, @ptr mut out: [i32]) -> u64
+    @indirect fn name(fp: u64, session: u64, index: u64, allocator: u64, @ptr mut out: [u64]) -> u64
+    @indirect fn dealloc(fp: u64, allocator: u64, data: u64) -> u64
+    @indirect fn lookup(fp: u64, metadata: u64, allocator: u64, key: std.ffi.CStr, @ptr mut out: [u64]) -> u64
+    @indirect fn tensor(fp: u64, allocator: u64, shape: [i64], dtype: i32, @ptr mut out: [u64]) -> u64
+    @indirect fn dims(fp: u64, info: u64, mut shape: [i64]) -> u64
+    @indirect fn run(fp: u64, session: u64, options: u64, @ptr names: [u64], inputs: [u64],
+                     out_names: [u64], @ptr mut outputs: [u64]) -> u64
+}
+
+@repr(C)
+@derive(Copy, Default)
+struct Asr {
+    lib: u64
+    api: u64
+    env: u64
+    allocator: u64
+    encoder: u64
+    decoder: u64
+    joiner: u64
+    layers: i64
+    hidden: i64
+    vocab: u64
+    bands: u64
+    width: u64
+    durations: u64
+    italian: bool
+    tokens: u64
+    token_size: u64
+}
+
+fn ort(r: Asr, index: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(r.api).read_at(index)
+}
+
+fn ort_ok(r: Asr, status: u64) -> bool needs { std.Unsafe, Ort } {
+    if status == 0 { return true }
+    Ort.release(ort(r,93),status)
+    false
+}
+
+fn ort_init(mut r: Asr) -> bool needs { std.Unsafe, Ort } {
+    r.lib = Ort.open(c"libonnxruntime.so",2)
+    if r.lib == 0 { return false }
+    let get = Ort.symbol(r.lib,c"OrtGetApiBase")
+    if get == 0 { return false }
+    let base = Ort.base(get)
+    if base == 0 { return false }
+    r.api = Ort.api(std.ffi.Ptr.from_raw<u64>(base).read(),17)
+    if r.api == 0 { return false }
+    let out: [u64; 1] = [0]
+    if !ort_ok(r,Ort.env(ort(r,3),3,c"Bloodlet",mut out)) { return false }
+    r.env = out[0]
+    if !ort_ok(r,Ort.create(ort(r,78),mut out)) { return false }
+    r.allocator = out[0]
+    true
+}
+
+fn ort_destroy(r: Asr) needs { std.Unsafe, Ort } {
+    for session in [r.joiner,r.decoder,r.encoder] {
+        if session != 0 { Ort.release(ort(r,95),session) }
+    }
+    if r.env != 0 { Ort.release(ort(r,92),r.env) }
+    if r.lib != 0 { let _ = Ort.close(r.lib) }
+    if r.tokens != 0 { Ort.free(r.tokens) }
+}
+
+fn ort_session(r: Asr, path: str, threads: i32) -> u64 needs { std.Unsafe, Ort } {
+    let out: [u64; 1] = [0]
+    if !ort_ok(r,Ort.create(ort(r,10),mut out)) { return 0 }
+    let options = out[0]
+    let release = ort(r,100)
+    defer Ort.release(release,options)
+    if !ort_ok(r,Ort.set(ort(r,24),options,threads)) { return 0 }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => { return 0 } }
+        if !ort_ok(r,Ort.session(ort(r,7),r.env,name,options,mut out)) { return 0 }
+        out[0]
+    }
+}
+
+fn ort_get(r: Asr, index: u64, obj: u64) -> u64 needs { std.Unsafe, Ort } {
+    let out: [u64; 1] = [0]
+    if !ort_ok(r,Ort.get(ort(r,index),obj,mut out)) { return 0 }
+    out[0]
+}
+
+fn ort_dealloc(r: Asr, value: u64) needs { std.Unsafe, Ort } {
+    if value != 0 { let _ = ort_ok(r,Ort.dealloc(ort(r,76),r.allocator,value)) }
+}
+
+fn ort_metadata(r: Asr, meta: u64, key: std.ffi.CStr) -> str needs { std.Unsafe, Ort } {
+    let out: [u64; 1] = [0]
+    if !ort_ok(r,Ort.lookup(ort(r,116),meta,r.allocator,key,mut out)) || out[0] == 0 { return "" }
+    let ptr = std.ffi.Ptr.from_raw<u8>(out[0])
+    let raw = out[0]
+    defer ort_dealloc(r,raw)
+    let bytes = Vec.new<u8>()
+    for i in 0..256 {
+        let b = ptr.read_at(i)
+        if b == 0 { return std.text.from_utf8_lossy(bytes) }
+        bytes.push(b)
+    }
+    ""
+}
+
+fn ort_drop(r: Asr, tensor: u64) needs { std.Unsafe, Ort } {
+    if tensor != 0 { Ort.release(ort(r,96),tensor) }
+}
+
+fn ort_free(r: Asr, mut tensors: [u64]) needs { std.Unsafe, Ort } {
+    for i in 0..tensors.len() {
+        ort_drop(r,tensors[i])
+        tensors[i] = 0
+    }
+}
+
+// Limit allocations made from untrusted model dimensions before multiplying.
+fn ort_count(shape: [i64]) -> u64 {
+    let n: u64 = 1
+    for dim in shape {
+        if dim <= 0 || dim.to_u64() > 33554432/n { return 0 }
+        n *= dim.to_u64()
+    }
+    n
+}
+
+fn ort_buffer(r: Asr, shape: [i64], dtype: i32, n: u64, mut out: [u64]) -> u64 needs { std.Unsafe, Ort } {
+    if n == 0 || ort_count(shape) != n { return 0 }
+    if !ort_ok(r,Ort.tensor(ort(r,48),r.allocator,shape,dtype,mut out)) { return 0 }
+    let ptr = ort_get(r,51,out[0])
+    if ptr == 0 { ort_drop(r,out[0]) }
+    ptr
+}
+
+fn ort_floats(r: Asr, shape: [i64], data: [f32]) -> u64 needs { std.Unsafe, Ort } {
+    let out: [u64; 1] = [0]
+    let ptr = ort_buffer(r,shape,1,data.len(),mut out)
+    if ptr == 0 { return 0 }
+    let dst = std.ffi.MutPtr.from_raw<f32>(ptr)
+    for i in 0..data.len() { dst.write_at(i,data[i]) }
+    out[0]
+}
+
+fn ort_zeros(r: Asr, shape: [i64]) -> u64 needs { std.Unsafe, Ort } {
+    let count = ort_count(shape)
+    let out: [u64; 1] = [0]
+    let ptr = ort_buffer(r,shape,1,count,mut out)
+    if ptr == 0 { return 0 }
+    let dst = std.ffi.MutPtr.from_raw<f32>(ptr)
+    for i in 0..count { dst.write_at(i,0.0) }
+    out[0]
+}
+
+fn ort_i64(r: Asr, shape: [i64], data: [i64]) -> u64 needs { std.Unsafe, Ort } {
+    let out: [u64; 1] = [0]
+    let ptr = ort_buffer(r,shape,7,data.len(),mut out)
+    if ptr == 0 { return 0 }
+    let dst = std.ffi.MutPtr.from_raw<i64>(ptr)
+    for i in 0..data.len() { dst.write_at(i,data[i]) }
+    out[0]
+}
+
+fn ort_i32(r: Asr, shape: [i64], data: [i32]) -> u64 needs { std.Unsafe, Ort } {
+    let out: [u64; 1] = [0]
+    let ptr = ort_buffer(r,shape,6,data.len(),mut out)
+    if ptr == 0 { return 0 }
+    let dst = std.ffi.MutPtr.from_raw<i32>(ptr)
+    for i in 0..data.len() { dst.write_at(i,data[i]) }
+    out[0]
+}
+
+fn ort_type(r: Asr, info: u64) -> i32 needs { std.Unsafe, Ort } {
+    let dtype: [i32; 1] = [0]
+    if !ort_ok(r,Ort.kind(ort(r,60),info,mut dtype)) { return 0 }
+    dtype[0]
+}
+
+@derive(Copy)
+struct Port {
+    dtype: i32
+    rank: u64
+    shape: [i64; 5]
+}
+
+fn empty_port() -> Port {
+    Port { dtype:0, rank:0, shape:[0;5] }
+}
+
+fn ort_shape(r: Asr, info: u64) -> Port needs { std.Unsafe, Ort } {
+    let result = empty_port()
+    if info == 0 { return result }
+    let rank = ort_get(r,61,info)
+    if rank == 0 || rank > result.shape.len() { return result }
+    if !ort_ok(r,Ort.dims(ort(r,62),info,mut result.shape[0..rank])) { return result }
+    result.rank = rank
+    result.dtype = ort_type(r,info)
+    result
+}
+
+fn ort_port(r: Asr, session: u64, output: bool, index: u64) -> Port needs { std.Unsafe, Ort } {
+    let out: [u64; 1] = [0]
+    let slot: u64 = if output { 34 } else { 33 }
+    if !ort_ok(r,Ort.port(ort(r,slot),session,index,mut out)) || out[0] == 0 { return empty_port() }
+    // CastTypeInfoToTensorInfo borrows its result from the owning TypeInfo.
+    let result = ort_shape(r,ort_get(r,55,out[0]))
+    Ort.release(ort(r,98),out[0])
+    result
+}
+
+fn ort_read(r: Asr, tensor: u64, limit: u64) -> Vec<f32> needs { std.Unsafe, Ort } {
+    if tensor == 0 { return [] }
+    let info = ort_get(r,65,tensor)
+    if info == 0 { return [] }
+    let release = ort(r,99)
+    defer Ort.release(release,info)
+    let count = ort_get(r,64,info)
+    if count == 0 || count > limit || ort_type(r,info) != 1 { return [] }
+    let raw = ort_get(r,51,tensor)
+    if raw == 0 { return [] }
+    let data = std.ffi.Ptr.from_raw<f32>(raw)
+    let output = Vec.with_capacity<f32>(count)
+    for i in 0..count { output.push(data.read_at(i)) }
+    output
+}
+
+// Read the graph's real names in declared order. Exporters use different
+// spellings for the same tensors, especially for key/value attention caches.
+fn ort_names(r: Asr, session: u64, index: u64, mut names: [u64]) -> bool needs { std.Unsafe, Ort } {
+    for i in 0..names.len() {
+        let name: [u64; 1] = [0]
+        if !ort_ok(r,Ort.name(ort(r,index),session,i,r.allocator,mut name)) || name[0] == 0 { return false }
+        names[i] = name[0]
+    }
+    true
+}
+
+fn ort_run(r: Asr, session: u64, inputs: [u64], mut outputs: [u64]) -> bool needs { std.Unsafe, Ort } {
+    if session == 0 || inputs.len() > 8 || outputs.len() > 8 { return false }
+    for input in inputs { if input == 0 { return false } }
+    for output in outputs { if output != 0 { return false } }
+    let names: [u64; 16] = [0;16]
+    let n = inputs.len()
+    let m = n+outputs.len()
+    let ok = ort_names(r,session,36,mut names[0..n]) && ort_names(r,session,37,mut names[n..m])
+    if ok {
+        ok = ort_ok(r,Ort.run(ort(r,9),session,0,names[0..n],inputs,names[n..m],mut outputs))
+    }
+    for i in 0..m { ort_dealloc(r,names[i]) }
+    for output in outputs { if output == 0 { ok = false } }
+    if !ok { ort_free(r,mut outputs) }
+    ok
+}
+
+test "shape products reject overflow, unresolved axes and empty tensors" {
+    assert ort_count([2,1,640]) == 1280
+    assert ort_count([-1,1]) == 0
+    assert ort_count([1,0]) == 0
+    assert ort_count([1,99999999999,99999999999]) == 0
+}

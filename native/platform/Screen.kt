@@ -1,6 +1,7 @@
 package it.goccia.voce
 
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.Intent
 import android.graphics.*
 import android.os.Bundle
@@ -20,18 +21,18 @@ class MainActivity: Activity() {
         override fun onMeasure(w:Int,h:Int) {
             val x=MeasureSpec.getSize(w)-paddingLeft-paddingRight
             val y=MeasureSpec.getSize(h)-paddingTop-paddingBottom
-            if(x>0 && y>0 && (app.s[16]!=x/d || app.s[17]!=y/d || page<0)) render(x,y)
+            render(x,y,true)
             super.onMeasure(w,h)
         }
     } }
     private val button by lazy { LiquidButton(this,false) }
     private val scene by lazy { CanvasHost(app) }
     private val font by lazy { resources.getFont(R.font.dmsans) }
-    private var buffer=FloatArray(16384)
+    private var buffer=FloatArray(2)
     private val root by lazy { object:FrameLayout(this) {
         override fun onDraw(canvas:Canvas) { scene.draw(canvas,buffer) }
     } }
-    private var page=-1
+    private val viewport=FloatArray(9).apply { this[0]=-1f }
     private var search:EditText?=null
     private val themeEditor by lazy { ThemeEditor(this,app) }
     fun openThemes()=themeEditor.library()
@@ -58,10 +59,17 @@ class MainActivity: Activity() {
         scroll.addView(root)
         scroll.setOnDragListener { _,e ->
             when(e.action) {
-                DragEvent.ACTION_DRAG_STARTED -> page==2 && app.s[47]==0f
+                DragEvent.ACTION_DRAG_STARTED -> {
+                    viewport[1]=e.action.toFloat()
+                    Core.call(-85,app.s,viewport)==1
+                }
                 DragEvent.ACTION_DROP -> {
-                    val uri=e.clipData?.takeIf { it.itemCount==1 }?.getItemAt(0)?.uri
-                    if(uri?.scheme!="content") false else {
+                    val clip=e.clipData
+                    val uri=clip?.takeIf { it.itemCount>0 }?.getItemAt(0)?.uri
+                    viewport[1]=e.action.toFloat()
+                    viewport[2]=(clip?.itemCount ?: 0).toFloat()
+                    viewport[3]=(uri?.scheme==ContentResolver.SCHEME_CONTENT).bit
+                    if(Core.call(-85,app.s,viewport)!=1 || uri==null) false else {
                         app.importModel(uri,requestDragAndDropPermissions(e))
                         true
                     }
@@ -95,12 +103,17 @@ class MainActivity: Activity() {
     }
 
     fun render(x:Int=scroll.width-scroll.paddingLeft-scroll.paddingRight,
-               y:Int=scroll.height-scroll.paddingTop-scroll.paddingBottom) {
-        if(x<=0 || y<=0 || app.activity!==this) return
+               y:Int=scroll.height-scroll.paddingTop-scroll.paddingBottom,measuring:Boolean=false) {
+        if(app.activity!==this) return
         val s=app.s
-        // A successful transcription selects Result immediately. Keep the
-        // existing surface attached until the last frame of its contraction.
-        if(page==0 && s[0]==5f && button.expanded && button.isShown) {
+        viewport[1]=x.toFloat(); viewport[2]=y.toFloat()
+        viewport[3]=d; viewport[4]=resources.configuration.fontScale
+        viewport[5]=measuring.bit
+        viewport[6]=button.expansion; viewport[7]=button.isShown.bit
+        val capacity=Core.call(-84,s,viewport)
+        check(capacity>=0)
+        if(capacity==0) return
+        if(capacity==1) {
             button.isEnabled=false
             button.collapsed={ render() }
             button.sync()
@@ -108,16 +121,12 @@ class MainActivity: Activity() {
         }
         button.collapsed=null
         button.isEnabled=true
-        s[16]=x/d
-        s[17]=y/d
-        s[31]=d; s[32]=resources.configuration.fontScale
-        val changed=page!=s[0].toInt()
-        page=s[0].toInt()
+        val changed=viewport[8]==1f
         if(changed) {
             search?.let { getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(it.windowToken,0) }
             scroll.scrollTo(0,0); search=null
         }
-        if(buffer.size<16384+s[19]*102) buffer=FloatArray(16384+s[19].toInt()*102)
+        if(buffer.size<capacity) buffer=FloatArray(capacity)
         val b=buffer
         val end=Core.call(0,s,b)
         check(end>0)

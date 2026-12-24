@@ -27,7 +27,7 @@ Bloodlet transcribes speech on your phone. The APK includes two speech models, s
 
 ## Install
 
-1. Download [Bloodlet v1.0.0 for ARM64](https://github.com/voltati/bloodlet/releases/download/v1.0.0/Bloodlet-v1.0.0-arm64.apk) on a device running **Android 9 or later**. The APK is about **770 MiB** because it contains both models. [Checksums](https://github.com/voltati/bloodlet/releases/download/v1.0.0/SHA256SUMS)
+1. Download [Bloodlet v1.0.1 for ARM64](https://github.com/voltati/bloodlet/releases/download/v1.0.1/Bloodlet-v1.0.1-arm64.apk) on a device running **Android 9 or later**. This release APK is about **770 MiB** with both models included. Local builds can differ in size. [Checksums](https://github.com/voltati/bloodlet/releases/download/v1.0.1/SHA256SUMS)
 2. Open the APK and allow installation from that source if Android asks. Open Bloodlet and grant microphone access.
 3. Hold the drop, speak, then release to transcribe. Swipe up until the trash icon appears and release to cancel. A dictation can last up to two minutes.
 
@@ -63,13 +63,15 @@ Open **Settings → Model → Import model ZIP** or drag one ZIP from a compatib
 
 Use the ZIP root or one enclosing folder. Whisper also accepts matching `base-`, `small-` or unprefixed filenames. Floating-point `.onnx` files can omit `.int8`. Keep one set of matching weights and tokens. A standalone `.onnx`, `.gguf`, `.bin` or `.tar.bz2` file will not work.
 
-To try the importer with the Whisper files prepared by `./prepare.sh`:
+To try the importer with the Whisper files from [the build instructions](#build-from-source):
 
 ```sh
 zip -j whisper.zip app/src/main/assets/tiny/*
 ```
 
 Only one imported model is stored at a time. A successful import replaces the previous one. The app keeps its own private copy; removing it leaves your source ZIP intact. Allow space for the ZIP, extracted files and 512 MiB of free space. [Archive rules and tests](native/src/model_import.blood)
+
+Bloodlet uses the original sherpa-onnx library for all speech recognition. The separate [offline recognition experiment](experiments/asr) explores greedy decoding in Blood with ONNX Runtime and is excluded from the app build.
 
 ## Themes and privacy
 
@@ -79,24 +81,28 @@ Bloodlet processes microphone audio in memory. It does not save recordings. **Sa
 
 ## Build from source
 
-Linux x86-64, JDK 21, Android SDK 35, NDK `28.2.13676358`, [Blood](https://github.com/anomalyco/blood) `0.0.19`, `curl`, `sha256sum`, GNU tar and bzip2. Set `ANDROID_HOME` and `JAVA_HOME`. The build looks for Blood in `~/.blood/toolchains/v0.0.19/blood` or on `PATH`; `BLOOD` and `ANDROID_NDK_HOME` override those paths.
+Linux x86-64, JDK 21, Android SDK 35, NDK `28.2.13676358`, host Clang 16+, [Blood](https://github.com/anomalyco/blood) `0.0.19`, `curl`, GNU `sha256sum`, GNU tar and bzip2. Set `ANDROID_HOME` and `JAVA_HOME`. The build looks for Blood in `~/.blood/toolchains/v0.0.19/blood` or on `PATH`; `BLOOD` and `ANDROID_NDK_HOME` override those paths. `BLOOD_CC` overrides the host compiler for build tools separately from the Android NDK.
 
 ```sh
 git clone https://github.com/voltati/bloodlet.git
 cd bloodlet
-./prepare.sh
+~/.blood/toolchains/v0.0.19/blood run --release prepare/prepare.blood
 ./gradlew :native:assembleDebug
 ```
 
-`prepare.sh` downloads and verifies sherpa-onnx and both model archives. The debug APK is `native/build/outputs/apk/debug/native-debug.apk`. `:native:assembleRelease` produces an unsigned ARM64 APK. The release key is kept outside this repository.
+[Preparation](prepare/prepare.blood) checks the SHA-256 digest of sherpa-onnx and both model archives. Set `GOCCIA_CACHE` to change the default `build/models` cache. New Parakeet downloads use the encoder published on 24 December 2026. A cached `parakeet.tar.bz2` matching the previous pinned digest keeps the earlier encoder.
+
+The debug APK is `native/build/outputs/apk/debug/native-debug.apk`. `:native:assembleRelease` produces an unsigned ARM64 APK. The release key is kept outside this repository.
 
 ```sh
 (cd native/build/blood-arm/src && ~/.blood/toolchains/v0.0.19/blood test --engine vm)
 (cd native/build/blood-arm/bridge && ~/.blood/toolchains/v0.0.19/blood check)
-python3 native/loc.py
+~/.blood/toolchains/v0.0.19/blood run native/loc/loc.blood
 ```
 
-The [Blood core](native/src) owns layout, input, rendering commands, theme evaluation, recording state, model selection and archive validation. The [JNI adapter](native/bridge) is also Blood. The [Android bridge](native/platform) binds the core to Android views, services, storage and sherpa-onnx. The experimental `-PbenchX86=true` debug target is for emulator testing only.
+The [Blood core](native/src) owns layout, input, rendering commands, theme evaluation, recording state, model selection and archive validation. The [JNI adapter](native/bridge) is also Blood. The [Android bridge](native/platform) binds the core to Android views, services, storage and sherpa-onnx.
+
+[Build tools](audio/tool) compile the libraries for ARM64 by default. For x86-64 emulator tests, run `./gradlew -PbenchX86=true :native:assembleDebug :native:assembleDebugAndroidTest`. This debug build uses [LLVM retargeting](audio/retarget) and [SIMD helpers](audio/vector). The [line counter](native/loc) reports app sources separately from Blood tests and excludes tools and experiments.
 
 ## Credits
 

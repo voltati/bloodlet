@@ -1,0 +1,258 @@
+namespace blood_asr
+
+// Each recognizer is confined to its Speech.kt worker. A validation probe
+// has its own independent recognizer. Kotlin zeros ptr on release and never
+// shares a stream between workers. Its two ptr fields address these wrappers,
+// never the engine's opaque handle or a Java local reference.
+@derive(Copy)
+struct JniRecognizer {
+    api: JniBackend
+    first: u64 = 0
+    closed: bool = false
+}
+
+@derive(Copy)
+struct JniStream {
+    model: u64
+    receiver: u64
+    next: u64
+    native_stream: u64 = 0
+    audio: u64 = 0
+    result: u64 = 0
+}
+
+fn jni_new(env: u64, receiver: u64, assets: u64, config: u64)
+        -> u64 needs { std.Unsafe, AsrJvm, AsrNative, Ort } {
+    if env == 0 || receiver == 0 || config == 0 { return 0 }
+    let ptr = Ort.alloc(1,std.mem.size_of<JniRecognizer>())
+    if ptr == 0 { return 0 }
+    let engine: u64 = 0
+    if assets == 0 {
+        let .Some(local) = jni_open_file(env,config) else {
+            Ort.free(ptr)
+            jni_error(env,c"Invalid ASR file configuration")
+            return 0
+        }
+        engine = local
+    }
+    let api = JniBackend { handle:engine }
+    if engine == 0 {
+        let .Some(fallback) = jni_fallback(env,receiver,assets,config) else {
+            Ort.free(ptr)
+            jni_error(env,c"Could not initialize Sherpa fallback")
+            return 0
+        }
+        api = fallback
+    }
+    std.ffi.MutPtr.from_raw<JniRecognizer>(ptr).write(JniRecognizer { api })
+    jni_log_backend(api.library == 0)
+    ptr
+}
+
+@export("Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_newFromFile")
+pub fn jni_from_file(env: u64, receiver: u64, config: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { AsrJvm, AsrNative, Ort } { jni_new(env,receiver,0,config) }
+    }
+}
+
+@export("Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_newFromAsset")
+pub fn jni_from_asset(env: u64, receiver: u64, assets: u64, config: u64) -> u64 {
+    if assets == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { AsrJvm, AsrNative, Ort } { jni_new(env,receiver,assets,config) }
+    }
+}
+
+fn jni_close_model(env: u64, receiver: u64, model: u64, api: JniBackend)
+        needs { AsrNative, Ort } {
+    if api.library == 0 {
+        asr_close(api.handle)
+    } else {
+        AsrNative.delete(api.delete_model,env,receiver,api.handle)
+        Ort.close(api.library)
+    }
+    Ort.free(model)
+}
+
+@export("Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_delete")
+pub fn jni_delete_model(env: u64, receiver: u64, model: u64) {
+    if env == 0 || model == 0 { return }
+    provide { std.Unsafe } {
+        provide { AsrNative, Ort } {
+            let ptr = std.ffi.MutPtr.from_raw<JniRecognizer>(model)
+            let owner = ptr.read()
+            if owner.first == 0 { return jni_close_model(env,receiver,model,owner.api) }
+            owner.closed = true
+            ptr.write(owner)
+        }
+    }
+}
+
+@export("Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_createStream")
+pub fn jni_create_stream(env: u64, receiver: u64, model: u64) -> u64 {
+    if env == 0 || receiver == 0 || model == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { AsrJvm, AsrNative, Ort } {
+            let ptr = std.ffi.MutPtr.from_raw<JniRecognizer>(model)
+            let owner = ptr.read()
+            if owner.closed { return 0 }
+            let stream = Ort.alloc(1,std.mem.size_of<JniStream>())
+            if stream == 0 { return 0 }
+            // Keep the receiver live even if the recognizer is explicitly
+            // released first. The last stream then runs its destructor.
+            let keep = AsrJvm.ref(jni_slot(env,21),env,receiver)
+            if keep == 0 {
+                Ort.free(stream)
+                return 0
+            }
+            let state = JniStream { model,receiver:keep,next:owner.first }
+            if owner.api.library != 0 {
+                state.native_stream = AsrNative.call(owner.api.create_stream,env,receiver,owner.api.handle)
+                if state.native_stream == 0 {
+                    AsrJvm.drop_ref(jni_slot(env,22),env,keep)
+                    Ort.free(stream)
+                    return 0
+                }
+            }
+            std.ffi.MutPtr.from_raw<JniStream>(stream).write(state)
+            owner.first = stream
+            ptr.write(owner)
+            stream
+        }
+    }
+}
+
+// decode and getResult receive only the stream's long, not its Java object.
+// Check membership before dereferencing it or forwarding anything to Sherpa.
+fn jni_owns(owner: JniRecognizer, stream: u64) -> bool needs { std.Unsafe } {
+    let current = owner.first
+    while current != 0 {
+        if current == stream { return true }
+        current = std.ffi.Ptr.from_raw<JniStream>(current).read().next
+    }
+    false
+}
+
+@export("Java_com_k2fsa_sherpa_onnx_OfflineStream_acceptWaveform")
+pub fn jni_accept(env: u64, receiver: u64, stream: u64, samples: u64, rate: i32) {
+    provide { std.Unsafe } {
+        provide { AsrJvm, AsrNative } {
+            if env == 0 || stream == 0 || samples == 0 {
+                return jni_error(env,c"Missing ASR stream or samples")
+            }
+            let ptr = std.ffi.MutPtr.from_raw<JniStream>(stream)
+            let state = ptr.read()
+            let owner = std.ffi.Ptr.from_raw<JniRecognizer>(state.model).read()
+            if owner.closed { return jni_error(env,c"Closed ASR recognizer") }
+            if owner.api.library != 0 {
+                return AsrNative.accept(owner.api.accept,env,receiver,state.native_stream,samples,rate)
+            }
+            // Speech.kt passes a freshly normalized array once per stream
+            // and never mutates it. Hold a global ref only until decode.
+            if rate != 16000 || state.audio != 0 || state.result != 0 {
+                return jni_error(env,c"Expected a single 16 kHz waveform")
+            }
+            state.audio = AsrJvm.ref(jni_slot(env,21),env,samples)
+            if state.audio == 0 { return jni_error(env,c"Could not retain ASR waveform") }
+            ptr.write(state)
+        }
+    }
+}
+
+fn jni_recognize(env: u64, handle: u64, audio: u64) -> u64 needs { std.Unsafe, AsrJvm } {
+    let n = AsrJvm.length(jni_slot(env,171),env,audio)
+    if n <= 0 { return 0 }
+    let samples = Vec.filled<f32>(n.to_u64(),0.0)
+    // GetFloatArrayRegion copies into Blood-owned memory. No JNI array
+    // stays pinned during feature extraction or inference.
+    AsrJvm.floats(jni_slot(env,206),env,audio,0,n,mut samples)
+    if jni_pending(env) { return 0 }
+    let .Some(text) = asr_recognize(handle,samples) else { return 0 }
+    let result = jni_result(env,text)
+    if result == 0 { return 0 }
+    AsrJvm.ref(jni_slot(env,21),env,result)
+}
+
+@export("Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_decode")
+pub fn jni_decode(env: u64, receiver: u64, model: u64, stream: u64) {
+    provide { std.Unsafe } {
+        provide { AsrJvm, AsrNative } {
+            if env == 0 || model == 0 { return jni_error(env,c"Closed ASR recognizer") }
+            let owner = std.ffi.Ptr.from_raw<JniRecognizer>(model).read()
+            if owner.closed || !jni_owns(owner,stream) { return jni_error(env,c"Invalid ASR stream") }
+            let ptr = std.ffi.MutPtr.from_raw<JniStream>(stream)
+            let state = ptr.read()
+            if owner.api.library != 0 {
+                return AsrNative.decode(owner.api.decode,env,receiver,owner.api.handle,state.native_stream)
+            }
+            if state.audio == 0 { return jni_error(env,c"Missing ASR waveform") }
+            state.result = jni_recognize(env,owner.api.handle,state.audio)
+            AsrJvm.drop_ref(jni_slot(env,22),env,state.audio)
+            state.audio = 0
+            ptr.write(state)
+            if state.result == 0 { jni_error(env,c"Blood ASR decoding failed") }
+        }
+    }
+}
+
+@export("Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_getResult")
+pub fn jni_get_result(env: u64, receiver: u64, stream: u64) -> u64 {
+    if env == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { AsrJvm, AsrNative } {
+            let .Some(id) = jni_field_id(env,receiver,c"ptr",c"J") else { return 0 }
+            let model = AsrJvm.field(jni_slot(env,101),env,receiver,id)
+            if model != 0 {
+                let owner = std.ffi.Ptr.from_raw<JniRecognizer>(model).read()
+                if !owner.closed && jni_owns(owner,stream) {
+                    let state = std.ffi.Ptr.from_raw<JniStream>(stream).read()
+                    if owner.api.library != 0 {
+                        return AsrNative.call(owner.api.result,env,receiver,state.native_stream)
+                    }
+                    if state.result != 0 { return AsrJvm.ref(jni_slot(env,25),env,state.result) }
+                }
+            }
+            jni_error(env,c"No decoded result for this ASR stream")
+            0
+        }
+    }
+}
+
+@export("Java_com_k2fsa_sherpa_onnx_OfflineStream_delete")
+pub fn jni_delete_stream(env: u64, receiver: u64, stream: u64) {
+    if env == 0 || stream == 0 { return }
+    provide { std.Unsafe } {
+        provide { AsrJvm, AsrNative, Ort } {
+            let state = std.ffi.Ptr.from_raw<JniStream>(stream).read()
+            let ptr = std.ffi.MutPtr.from_raw<JniRecognizer>(state.model)
+            let owner = ptr.read()
+            if owner.first == stream {
+                owner.first = state.next
+                ptr.write(owner)
+            } else {
+                let current = owner.first
+                while current != 0 {
+                    let prev = std.ffi.MutPtr.from_raw<JniStream>(current)
+                    let node = prev.read()
+                    if node.next == stream {
+                        node.next = state.next
+                        prev.write(node)
+                        break
+                    }
+                    current = node.next
+                }
+            }
+            if state.native_stream != 0 {
+                AsrNative.delete(owner.api.delete_stream,env,receiver,state.native_stream)
+            }
+            if state.audio != 0 { AsrJvm.drop_ref(jni_slot(env,22),env,state.audio) }
+            if state.result != 0 { AsrJvm.drop_ref(jni_slot(env,22),env,state.result) }
+            if owner.closed && owner.first == 0 {
+                jni_close_model(env,state.receiver,state.model,owner.api)
+            }
+            AsrJvm.drop_ref(jni_slot(env,22),env,state.receiver)
+            Ort.free(stream)
+        }
+    }
+}

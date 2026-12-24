@@ -135,24 +135,26 @@ internal class Speech(private val app:Goccia) {
     @android.annotation.SuppressLint("MissingPermission")
     fun start() {
         stop=false; cancelled=false
-        val p=FloatArray(16)
+        val p=FloatArray(19)
         p[4]=AudioRecord.getMinBufferSize(16000,16,2).toFloat()
         Core.call(-20,app.s,p)
         val model=Model.entries[p[0].toInt()]
         val service=app.inserter?.takeIf { p[5]==1f }
         val initial=service?.focusedEditor()
-        val target=initial?.takeIf { p[1]==1f }?.let { app.io.submit<InsertService.Snapshot?> { service.snapshot()?.takeIf { it.node==initial } } }
-        if(p[5]==1f && initial==null) { app.event(57); return }
+        val target=when(val action=Core.call(-90,p,floatArrayOf(0f,(initial!=null).bit))) {
+            0 -> null
+            1 -> app.io.submit<InsertService.Snapshot?> { service?.snapshot() }
+            else -> { app.event(action); return }
+        }
         app.main.removeCallbacks(unload)
         capture.execute {
             val parts=mutableListOf<Future<String>>()
             var preload:Future<*>?=null
             var text=""
-            var typed=false
             try {
                 val segments=AudioSegments { pcm,n ->
-                    p[13]=n.toFloat()
-                    check(Core.call(-31,p,cursor)==parts.size)
+                    p[13]=n.toFloat(); p[16]=parts.size.toFloat()
+                    check(Core.call(-91,p,cursor)>=0)
                     parts.add(worker.submit<String> { try { engine.transcribe(pcm,n,model) } finally { recycle(pcm) } })
                 }
                 val mic=AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,p[2].toInt(),16,2,p[4].toInt())
@@ -172,29 +174,32 @@ internal class Speech(private val app:Goccia) {
                         app.amplitude=c[2]
                         if(c[4]==1f) {
                             val elapsed=c[3]
-                            app.main.post { app.s[11]=elapsed; app.refresh() }
+                            app.main.post { app.notifyCore(-90,floatArrayOf(5f,elapsed)); app.refresh() }
                         }
                     }
                 } finally { mic.release(); app.amplitude=0f }
-                if(!cancelled) {
-                    app.main.post { app.event(62) }
+                val transition=Core.call(-90,p,floatArrayOf(1f,stop.bit,cancelled.bit,segments.cursor[5]))
+                check(transition>=0)
+                if(transition>0) {
+                    app.main.post { app.event(transition) }
                     segments.finish()
-                    check(Core.call(-32,p,segments.cursor)==parts.size)
+                    p[13]=0f; p[16]=parts.size.toFloat()
+                    check(Core.call(-91,p,segments.cursor)>=0)
                     val results=ArrayList<String>(parts.size)
                     while(true) {
-                        p[10]=cancelled.bit
-                        val next=Core.call(-33,p,Core.empty)
+                        val next=Core.call(-90,p,floatArrayOf(2f,cancelled.bit))
+                        check(next>=0)
                         if(next==0) break
                         results.add(parts[next-1].get())
                     }
                     text=Core.process(6,results.joinToString("\u0000"))
                     val before=runCatching { target?.get() }.getOrNull()
-                    p[12]=text.isBlank().bit
-                    p[14]=(service!=null && app.inserter===service && service.focusedEditor()==initial).bit
-                    p[15]=(before!=null).bit
-                    p[10]=cancelled.bit
-                    if(Core.call(-34,p,Core.empty)==1 && !cancelled)
-                        typed=runCatching { service!!.insert(before!!,text) }.getOrDefault(false)
+                    val current=service?.takeIf { app.inserter===it }
+                    val focused=current?.focusedEditor()
+                    val insert=Core.call(-90,p,floatArrayOf(3f,cancelled.bit,text.isBlank().bit,
+                        (current!=null).bit,(focused==initial).bit,(before!=null).bit,(before?.node==initial).bit))
+                    if(insert==1 && Core.call(-90,p,floatArrayOf(4f,cancelled.bit))==1)
+                        p[17]=runCatching { service!!.insert(before!!,text) }.getOrDefault(false).bit
                 }
             } catch(e:Exception) {
                 android.util.Log.e("Goccia","Dettatura",e); p[11]=1f
@@ -203,9 +208,8 @@ internal class Speech(private val app:Goccia) {
                 parts.forEach { it.cancel(false) }
             }
             app.main.post {
-                if(cancelled) p[10]=1f
-                app.s[28]=typed.bit
-                app.event(Core.call(-21,p,Core.empty),text)
+                p[18]=cancelled.bit
+                app.event(Core.call(-92,app.s,p),text)
                 schedule()
             }
         }

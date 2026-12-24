@@ -1,0 +1,170 @@
+namespace goccia_audio
+
+const VIEW_INIT: i32 = -79
+const VIEW_SYNC: i32 = -80
+const VIEW_INPUT: i32 = -81
+const VIEW_FRAME: i32 = -82
+const VIEW_VISIBILITY: i32 = -83
+const VIEW_LAYOUT: i32 = -84
+const VIEW_IMPORT: i32 = -85
+
+// Button calls take the surface plus app state (init, sync, input), drawing
+// commands (frame), or no payload (visibility). The two spare surface fields
+// hold a transient argument and a hold awaiting the host's event result.
+const VIEW_ARG: u64 = 32
+const PENDING_HOLD: u64 = 115
+
+priv fn view_bit(x: f32) -> bool {
+    x == 0.0 || x == 1.0
+}
+
+priv fn view_index(x: f32, limit: f32) -> bool {
+    x >= 0.0 && x <= limit && x == std.f32.floor(x)
+}
+
+priv fn view_phase(mut s: [f32], phase: f32) {
+    // Permission prompts and rejected starts leave the app idle. Only
+    // resolve the new hold once: subsequent phase changes can be automatic.
+    if s[PENDING_HOLD] == 1.0 {
+        if phase != LISTENING { s[HOLDING] = 0.0 }
+        s[PENDING_HOLD] = 0.0
+    }
+    s[STAGE] = phase
+}
+
+priv fn sync_view(app: [f32], mut s: [f32], first: bool) -> i32 {
+    if !view_index(app[COLOR],5.0) || !view_index(app[THEME_COUNT],16777216.0)
+        || !view_index(app[THEME_INDEX],std.num.max(0.0,app[THEME_COUNT]-1.0)) { return -1 }
+    s[FINISH] = app[COLOR]
+    s[THEME_SLOT] = app[THEME_INDEX]
+    s[SLOT_COUNT] = app[THEME_COUNT]
+    s[TOUCH_MODE] = app[HOLD]
+    view_phase(mut s,app[PHASE])
+    if first { initialise(mut s) }
+    s[VIEW_ARG] = if app[PHASE] == LISTENING { 1.0 } else { 0.0 }
+    if app[PHASE] == IDLE && app[HOLD] == 1.0 { return 16 }
+    5+app[PHASE].to_i32()
+}
+
+// MotionEvent's four primary actions, timer, accessible click and a cancel
+// on detach (only for a hold). Preserve touch's action codes. A positive
+// HOLD_DELAY schedules the timer, a negative one removes it. VIEW_ARG marks
+// an accepted hold for Android's haptic feedback and parent interception.
+priv fn view_input(mut app: [f32], mut s: [f32]) -> i32 {
+    let event = s[VIEW_ARG]
+    let op = if view_index(event,3.0) {
+        if !view_index(s[EVENT_TIME],59999.0) { return -1 }
+        for i in X..=RAW_Y { if !std.f32.is_finite(s[i]) { return -1 } }
+        POINTER_DOWN-event.to_i32()
+    } else if event == LONG_PRESS.to_f32() { LONG_PRESS }
+        else if event == ACCESSIBLE_CLICK.to_f32() { ACCESSIBLE_CLICK }
+        else if event == POINTER_CANCEL.to_f32() { POINTER_CANCEL }
+        else { return -1 }
+    view_phase(mut s,app[PHASE])
+    s[TOUCH_MODE] = app[HOLD]
+    s[VIEW_ARG] = 0.0
+    s[HOLD_DELAY] = 0.0
+    if event == POINTER_CANCEL.to_f32() && s[HOLDING] != 1.0 { return -1 }
+    let action = touch(op,mut s)
+    if op == POINTER_UP || op == POINTER_CANCEL { s[HOLD_DELAY] = -1.0 }
+    if action == -3 { app[CANCEL] = s[DISCARDING] }
+    if action > 0 {
+        if op == LONG_PRESS { s[VIEW_ARG] = 1.0 }
+        s[PENDING_HOLD] = s[HOLDING]
+    }
+    action
+}
+
+// -1 hides, 0 resumes an attached overlay, 1 starts a fresh appearance.
+priv fn view_visibility(mut s: [f32]) -> i32 {
+    let request = s[VIEW_ARG]
+    if request == -1.0 {
+        if s[REVEAL] == 0.0 { return 0 }
+        let _ = touch(HIDE_BUTTON,mut s)
+    } else {
+        if !view_bit(request) { return -1 }
+        if request == 0.0 && s[REVEAL] == 1.0 { return 0 }
+        if request == 1.0 { s[PRESENCE] = 0.0 }
+        let _ = touch(REVEAL_BUTTON,mut s)
+    }
+    1
+}
+
+// Keep drawing and the next-frame decision in the same JNI call. Android
+// passes the current phase and isShown alongside its usual frame samples.
+priv fn view_frame(mut s: [f32], mut commands: [f32]) -> i32 {
+    if commands.len() < 12000 || !view_bit(s[VIEW_ARG]) || !view_index(s[STAGE],DECODING)
+        || !view_bit(s[MOVING]) || !view_index(s[SLOT_COUNT],16777216.0)
+        || !std.f32.is_finite(s[W]) || !std.f32.is_finite(s[H]) || s[W] <= 0.0 || s[H] <= 0.0
+        || !view_index(s[TIME],59999.0) || !std.f32.is_finite(s[ANCHOR])
+        || !(s[SAMPLE_AGE] >= 0.0 && s[SAMPLE_AGE] < 48.0) { return -1 }
+    let hiding = s[REVEAL] == 0.0
+    let phase = s[STAGE]
+    view_phase(mut s,phase)
+    if hiding { s[STAGE] = IDLE }
+    let _ = draw_surface(mut s,mut commands)
+    if s[VIEW_ARG] == 0.0 { s[REDRAW] = -1.0 }
+    if s[COLLAPSED] == 0.0 { return 0 }
+    if hiding && s[PRESENCE] == 0.0 {
+        s[REDRAW] = -1.0
+        return 2
+    }
+    1
+}
+
+// [displayed page, px width, px height, density, font scale, measuring,
+//  expansion, shown, page changed]. Only a committed layout updates p[0].
+// Measure-only passes skip unchanged bounds; explicit refreshes always run.
+// Return 0 to skip, 1 to wait for contraction, or the required float count.
+priv fn view_layout(mut s: [f32], mut p: [f32]) -> i32 {
+    if p.len() < 9 || !view_bit(p[5]) || !view_bit(p[7])
+        || !(p[6] >= 0.0 && p[6] <= 1.0) || p[3] <= 0.0 || p[4] <= 0.0
+        || !view_index(s[APPS],(s.len()-64).to_f32()) { return -1 }
+    for i in 1..5 { if !std.f32.is_finite(p[i]) { return -1 } }
+    if p[1] <= 0.0 || p[2] <= 0.0 { return 0 }
+    let w = p[1]/p[3]
+    let h = p[2]/p[3]
+    if !std.f32.is_finite(w) || !std.f32.is_finite(h) { return -1 }
+    if p[5] == 1.0 && p[0] >= HOME && s[WIDTH] == w && s[HEIGHT] == h { return 0 }
+    if p[0] == HOME && s[PAGE] == RESULT && p[6] > 0.0 && p[7] == 1.0 { return 1 }
+    let count = 16384+s[APPS].to_u64()*102
+    if count > 2147483647 { return -1 }
+    s[WIDTH] = w
+    s[HEIGHT] = h
+    s[DEVICE_SCALE] = p[3]
+    s[FONT_SCALE] = p[4]
+    p[8] = if p[0] != s[PAGE] { 1.0 } else { 0.0 }
+    p[0] = s[PAGE]
+    count.to_i32()
+}
+
+priv fn view_import(s: [f32], p: [f32]) -> i32 {
+    // Drag start has no ClipData. At drop the host supplies the count and
+    // whether the first item has a ContentResolver URI.
+    if p[1] == 1.0 {
+        if !view_bit(s[IMPORTING]) { return -1 }
+        return if p[0] == MODELS && s[IMPORTING] == 0.0 { 1 } else { 0 }
+    }
+    if p[1] != 3.0 || p.len() < 4 || !view_index(p[2],2147483648.0) || !view_bit(p[3]) { return -1 }
+    if p[2] == 1.0 && p[3] == 1.0 { 1 } else { 0 }
+}
+
+fn view_host(op: i32, mut state: [f32], mut buffer: [f32]) -> i32 {
+    if op == VIEW_LAYOUT || op == VIEW_IMPORT {
+        if !valid_state(state) || !view_index(state[PAGE],CREDITS) || buffer.len() < 2
+            || (buffer[0] != -1.0 && !view_index(buffer[0],CREDITS)) { return -1 }
+        if op == VIEW_IMPORT { return view_import(state,buffer) }
+        return view_layout(mut state,mut buffer)
+    }
+    if !valid_button(state) || !view_index(state[ART],3.0) || !view_bit(state[MINI])
+        || !view_bit(state[REVEAL]) || !(state[LEVEL] >= 0.0 && state[LEVEL] <= 1.0) { return -1 }
+    if op == VIEW_FRAME { return view_frame(mut state,mut buffer) }
+    if op == VIEW_VISIBILITY { return view_visibility(mut state) }
+    if !valid_state(buffer) || !view_index(buffer[PHASE],DECODING) || !view_bit(buffer[HOLD]) { return -1 }
+    match op {
+        VIEW_INIT => sync_view(buffer,mut state,true),
+        VIEW_SYNC => sync_view(buffer,mut state,false),
+        VIEW_INPUT => view_input(mut buffer,mut state),
+        _ => -1
+    }
+}

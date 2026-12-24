@@ -1,0 +1,91 @@
+namespace loc
+
+test "inline tests respect scopes, quoted braces, raw JSON and trailing comments" {
+    let lines = Lines {}
+    let text = "namespace example\r\n\n  test  \"ignore }\"\n  {\n    if true {\n"
+    text.push("      let a = \"\\\"} //\"\n      let b = '}' // }\n")
+    text.push("      let json = r#\"{\"key\":\"}\"}\"#\n    }\n  } // end\n")
+    text.push("test \"short\" { assert true }\nfn after() {}")
+    count(mut lines, "mixed.blood", text)
+    assert lines.app == 2
+    assert lines.tests == 9
+}
+
+test "only lines containing code count, including code after block comments" {
+    let lines = Lines {}
+    count(mut lines, "Host.kt", " \n // ignored\n/*\n text\n */\n/* note */ code\n")
+    count(mut lines, "Host.kt", "\"*/*\" // ignored\nx /*\n ignored\n*/ y\n")
+    count(mut lines, "Host.kt", "\"\"\"\n// literal\n\"\"\"\n")
+    assert lines.app == 7
+    assert lines.tests == 0
+}
+
+test "dedicated Blood test files include their namespaces and helpers" {
+    for name in ["features_test.blood", "model_tests.blood", "tests.blood", "host_spec.blood"] {
+        let lines = Lines {}
+        count(mut lines, name, "namespace example\n// fixture\nfn helper() {}\ntest \"ok\" { assert true }")
+        assert lines.app == 0
+        assert lines.tests == 3
+    }
+}
+
+priv fn fixture(files: Vec<(str, str, str)>) -> str {
+    let groups = apk_sources()
+    for group in mut groups {
+        for file in files {
+            if group.dir == file.0 && includes(group, file.1) {
+                count(mut group.lines, file.1, file.2)
+            }
+        }
+    }
+    report(groups)
+}
+
+test "APK totals ignore manifests, build copies, tools and tests" {
+    let result = fixture([
+        ("native/src", "ui.blood", "a\nb\ntest \"ui\" { assert true }"),
+        ("audio", "pcm.blood", "a"),
+        ("native/bridge", "jni.blood", "a"),
+        ("native/src", "model.blood", "a\nb\ntest \"model\" {\n}"),
+        ("native/src", "model_test.blood", "test helper"),
+        ("native/platform", "Host.kt", "a\nb\nc"),
+        ("native/src", "legacy.c", "a"),
+        ("native/bridge", "legacy.c", "a"),
+        ("app/src/main/res/raw", "glass.agsl", "a"),
+        ("native/bridge", "package.blood", "excluded"),
+        ("audio", "package.blood", "excluded"),
+        ("native/loc", "loc.blood", "excluded"),
+        ("native/build/src", "ui.blood", "excluded"),
+        ("prepare", "main.blood", "excluded"),
+        ("audio", "bench-vector.c", "excluded"),
+        ("native/src/androidTest", "Test.kt", "excluded"),
+    ])
+    assert result.starts_with(".blood       6  50.00%\n.kt          3  25.00%\n.c           2  16.67%\n.agsl        1   8.33%\ntotal       12\n")
+    assert result.contains("native/src            4       4\n")
+    assert result.ends_with("Blood total           6       4\n")
+}
+
+test "the ASR experiment and its former location never appear in APK or test counts" {
+    let result = fixture([
+        ("experiments/asr", "decoder.blood", "a\nb\ntest \"decoder\" {}"),
+        ("experiments/asr", "decoder_tests.blood", "test helper"),
+        ("native/asr", "decoder.blood", "a\nb\ntest \"decoder\" {}"),
+    ])
+    assert result == fixture([])
+    assert !result.contains("asr")
+}
+
+test "zero app lines produce a valid total" {
+    let result = fixture([("audio", "tests.blood", "namespace example")])
+    assert result.starts_with("total        0\n")
+    assert !result.contains("%")
+    assert result.ends_with("Blood total           0       1\n")
+}
+
+test "production languages rank by size, ignoring test volume and empty languages" {
+    let result = fixture([
+        ("native/src", "ui.blood", "a\ntest \"ui\" {\n assert true\n}"),
+        ("native/platform", "Host.kt", "a\nb"),
+    ])
+    assert result.starts_with(".kt          2  66.67%\n.blood       1  33.33%\ntotal        3\n")
+}

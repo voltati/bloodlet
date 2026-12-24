@@ -1,5 +1,200 @@
 namespace goccia_audio
 
+const CONFIGURE_SKIN: i32 = -71
+const START_PREVIEW: i32 = -72
+const FRAME_PREVIEW: i32 = -73
+const THEME_LIBRARY: i32 = -74
+const THEME_DRAFT: i32 = -75
+const THEME_SLIDER: i32 = -76
+const THEME_LIMITS: i32 = -77
+const OPEN_THEME: i32 = -78
+const MAX_THEMES: f32 = 24.0
+
+fn theme_index(value: f32, last: f32) -> bool {
+    value >= 0.0 && value <= last && std.f32.floor(value) == value
+}
+
+// Only these fields belong to the skin. In particular slot 109 is releaseMs
+// in the compiled program, but elapsed preview time in a running surface.
+fn copy_skin(mut s: [f32], src: [f32], release_ms: f32) {
+    s[ART] = src[ART]
+    s[EFFECT] = src[EFFECT]
+    for i in OPEN_MS..PLAYHEAD { s[i] = src[i] }
+    for i in VOICE_MS..LAYER_CLOCK { s[i] = src[i] }
+    s[RELEASE_MS] = release_ms
+    for i in 116..THEME_HEADER { s[i] = src[i] }
+}
+
+fn restart_preview(mut s: [f32]) {
+    let fresh: [f32; 128] = [0.0; 128]
+    copy_skin(mut fresh,s,s[RELEASE_MS])
+    fresh[MINI] = s[MINI]
+    for i in 0..THEME_HEADER { s[i] = fresh[i] }
+    initialise(mut s)
+    if s[MINI] == 1.0 {
+        s[PRESENCE] = 0.0
+        let _ = touch(REVEAL_BUTTON,mut s)
+    }
+}
+
+// Android provides the view size in pixels, density, elapsed and wrapped
+// uptime, motion preference and visibility. Return the Canvas bounds, redraw
+// flag and whether to rebase the Android uptime clock.
+fn preview_frame(mut s: [f32], mut p: [f32]) -> i32 {
+    if p.len() < 7 || !valid_button(s) || !theme_index(s[MINI],1.0) { return -1 }
+    for i in 0..4 {
+        if !std.f32.is_finite(p[i]) || (i < 3 && p[i] <= 0.0) { return -1 }
+    }
+    if !theme_index(p[4],59999.0) || !theme_index(p[5],1.0) || !theme_index(p[6],1.0) { return -1 }
+    let mini = s[MINI] == 1.0
+    let d = p[2]
+    let w = if mini { 280.0 } else { p[0]/d }
+    let h = if mini { BASE_BUBBLE } else { p[1]/d }
+    s[109] = std.num.max(0.0,p[3])
+    s[MOVING] = p[5]
+    let restart = theme_preview(mut s)
+    if restart == 1 { restart_preview(mut s) }
+    s[W] = w
+    s[H] = h
+    s[TIME] = p[4]
+    s[MOVING] = p[5]
+    p[0] = (p[0]-w*d)*0.5
+    p[1] = (p[1]-h*d)*0.5
+    p[2] = w*d
+    p[3] = h*d
+    p[4] = p[5]*p[6]
+    restart
+}
+
+// [operation, actual list size, argument]: restore, select, save, remove,
+// sync floating art or resolve a home shortcut. Only restore clamps an index.
+fn theme_library(mut s: [f32], p: [f32]) -> i32 {
+    if s.len() < 64 || p.len() < 3 || !theme_index(p[0],5.0) { return -1 }
+    let n = p[1]
+    let at = p[2]
+    if !theme_index(n,MAX_THEMES) || n == 0.0 { return -1 }
+    if p[0] == 0.0 {
+        if !std.f32.is_finite(at) || std.f32.floor(at) != at { return -1 }
+        s[THEME_COUNT] = n
+        s[THEME_INDEX] = std.f32.clamp(at,0.0,n-1.0)
+        return 0
+    }
+    let old = s[THEME_INDEX]
+    if s[THEME_COUNT] != n || !theme_index(old,n-1.0) { return -1 }
+    if p[0] == 4.0 {
+        if !theme_index(at,3.0) { return -1 }
+        s[FLOAT_ART] = at
+        return 0
+    }
+    if p[0] == 5.0 {
+        if at == 20.0 || at == 21.0 { return 0 }
+        if theme_index(at,66.0) && ((at >= 22.0 && at <= 27.0) || at >= 64.0) { return 29 }
+        return -1
+    }
+    if !theme_index(at,n) { return -1 }
+    if p[0] == 2.0 {
+        // 0: at capacity, 1: replace, 2: append. A full library can edit.
+        if at == n && n == MAX_THEMES { return 0 }
+        if at == n { s[THEME_COUNT] += 1.0 }
+        s[THEME_INDEX] = at
+        return if at == n { 2 } else { 1 }
+    }
+    if at == n { return -1 }
+    if p[0] == 3.0 {
+        if n == 1.0 { return 0 }
+        s[THEME_COUNT] -= 1.0
+        s[THEME_INDEX] = if old == at { 0.0 } else if old > at { old-1.0 } else { old }
+        return 1
+    }
+    s[THEME_INDEX] = at
+    0
+}
+
+// A draft may point one past the library, including while editing at the
+// limit. Duplication keeps the selected surface; opening a pack starts at home.
+fn theme_draft(mut form: [f32], p: [f32]) -> i32 {
+    if form.len() < 5 || p.len() < 3 || !theme_index(p[0],2.0) { return -1 }
+    let n = p[1]
+    if !theme_index(n,MAX_THEMES) || n == 0.0 { return -1 }
+    if p[0] == 0.0 {
+        if !theme_index(p[2],n) { return -1 }
+        form[0] = p[2]
+        form[1] = 0.0
+    } else {
+        if !theme_index(form[0],n) || !theme_index(form[1],1.0) { return -1 }
+        if p[0] == 1.0 {
+            if !theme_index(p[2],1.0) { return -1 }
+            if form[1] == p[2] { return 0 }
+            form[1] = p[2]
+        } else {
+            if form[0] == n { return -1 }
+            form[0] = n
+        }
+    }
+    form[2] = if form[0] < n { 1.0 } else { 0.0 }
+    form[3] = if n > 1.0 { form[2] } else { 0.0 }
+    form[4] = if form[1] == 1.0 { 112.0 } else { 188.0 }
+    1
+}
+
+// Read the same low, range and unit as theme_controls. A progress of -1
+// requests the initial thumb position; return the absolute display value.
+fn theme_slider(controls: [f32], mut p: [f32]) -> i32 {
+    if controls.len() < 104 || p.len() < 5 || !theme_index(p[0],15.0) { return -1 }
+    let base = 20+5*p[0].to_u64()
+    let low = controls[base]
+    let max = controls[base+1]
+    let progress = if p[1] == -1.0 { controls[base+2] } else { p[1] }
+    if !theme_index(low,2000.0) || !theme_index(max,2000.0-low)
+        || !theme_index(progress,max) || !theme_index(controls[base+3],1.0) { return -1 }
+    p[1] = progress
+    p[2] = max
+    p[3] = controls[base+3]
+    p[4] = 8.0+p[0]
+    (low+progress).to_i32()
+}
+
+fn theme_host(op: i32, mut state: [f32], mut buffer: [f32]) -> i32 {
+    match op {
+        CONFIGURE_SKIN => {
+            if state.len() < THEME_HEADER || buffer.len() < THEME_HEADER { return -1 }
+            if !theme_index(buffer[ART],3.0) || !theme_index(buffer[EFFECT],12.0) { return -1 }
+            for i in OPEN_MS..THEME_HEADER { if !std.f32.is_finite(buffer[i]) { return -1 } }
+            copy_skin(mut state,buffer,buffer[109])
+            0
+        },
+        START_PREVIEW => {
+            if buffer.is_empty() || !valid_button(state) || !theme_index(state[MINI],1.0)
+                || !theme_index(buffer[0],1.0) { return -1 }
+            if buffer[0] == 0.0 { return 0 }
+            restart_preview(mut state)
+            1
+        },
+        FRAME_PREVIEW => preview_frame(mut state,mut buffer),
+        THEME_LIBRARY => theme_library(mut state,buffer),
+        THEME_DRAFT => theme_draft(mut state,buffer),
+        THEME_SLIDER => theme_slider(state,mut buffer),
+        THEME_LIMITS => {
+            if buffer.len() < 6 { return -1 }
+            // Swatches, packs, UTF-16 name units, code lines, diagnostic lengths.
+            buffer[0] = 7.0
+            buffer[1] = MAX_THEMES
+            buffer[2] = 36.0
+            buffer[3] = 22.0
+            buffer[4] = 100.0
+            buffer[5] = 80.0
+            0
+        },
+        OPEN_THEME => {
+            if state.len() < 64 || buffer.len() < 2 || !theme_index(state[PHASE],DECODING)
+                || !theme_index(buffer[0],1.0)
+                || !theme_index(buffer[1],1.0) { return -1 }
+            if buffer[0] == 1.0 && buffer[1] == 1.0 && state[PHASE] == IDLE { 1 } else { 0 }
+        },
+        _ => -1
+    }
+}
+
 // The source editor receives the compact, validated pack. Insert whitespace
 // without changing numeric literals, escaped keys, or the contents of strings.
 fn theme_source(raw: str) -> str {
@@ -229,4 +424,200 @@ test "theme bridge retries short buffers and rejects invalid menu selections" {
     skin.push_str(columns[2])
     let size = data(72,1,0,0,skin.view_of(),empty.view_of(),mut out)
     assert size > 0 && std.text.from_utf8_lossy(out[0..size.to_u64()]).split("\0").len() == 10
+}
+
+test "theme host applies only skin slots to a running surface" {
+    let s: [f32; 130] = [-1.0; 130]
+    let code: [f32; 130] = [0.0; 130]
+    for i in 0..130 { code[i] = i.to_f32() }
+    code[0] = 3.0
+    code[59] = 2.0
+    assert theme_host(-71,mut s,mut code) == 0
+    for i in 0..130 {
+        let copied = i == 0 || i == 59 || (i >= 91 && i <= 102)
+            || (i >= 104 && i <= 107) || (i >= 116 && i <= 127)
+        let expected = if copied { code[i] } else if i == 113 { 109.0 } else { -1.0 }
+        assert s[i] == expected
+    }
+}
+
+test "theme host previews both surfaces through listening, release and restart" {
+    let raw = r#"{"material":"glass","effect":"prism","showMs":350,"openMs":450,"closeMs":350,"hideMs":250,"releaseMs":550}"#
+    let code = compile_skin(theme_table(raw)?,0)?
+    let s: [f32; 6900] = [0.0; 6900]
+    let draw: [f32; 12000] = [0.0; 12000]
+    for mini in 0..2 {
+        let init: [f32; 1] = [1.0]
+        assert theme_host(-71,mut s,mut code) == 0
+        s[MINI] = mini.to_f32()
+        assert theme_host(-72,mut s,mut init) == 1
+        assert s[PRESENCE] == 1.0-s[MINI] && s[REVEAL_START] == s[PRESENCE]
+        let first: [f32; 7] = [900.0,336.0,3.0,-2.0,59990.0,1.0,1.0]
+        assert theme_host(-73,mut s,mut first) == 0
+        assert s[109] == 0.0 && s[STAGE] == IDLE && first[4] == 1.0
+        if mini == 1 {
+            assert s[W] == 280.0 && s[H] == 68.0 && s[ANCHOR] == 74.0
+            assert first[0] == 30.0 && first[1] == 66.0 && first[2] == 840.0 && first[3] == 204.0
+        } else {
+            assert s[W] == 300.0 && s[H] == 112.0 && first[0] == 0.0 && first[1] == 0.0
+        }
+        assert draw_surface(mut s,mut draw) > 0
+        let live: [f32; 7] = [900.0,336.0,3.0,850.0,6.0,1.0,1.0]
+        assert theme_host(-73,mut s,mut live) == 0
+        assert s[STAGE] == LISTENING && s[HOLDING] == 1.0 && s[LEVEL] > 0.0
+        assert draw_surface(mut s,mut draw) > 0 && s[DT] == 16.0
+        let clock = s[PLAYHEAD]
+        code[109] = 600.0
+        init[0] = 0.0
+        assert theme_host(-71,mut s,mut code) == 0
+        assert theme_host(-72,mut s,mut init) == 0
+        assert s[PLAYHEAD] == clock && s[109] == 850.0 && s[STAGE] == LISTENING
+        let end: [f32; 7] = [900.0,336.0,3.0,3500.0,10.0,1.0,0.0]
+        assert theme_host(-73,mut s,mut end) == 0
+        assert s[STAGE] == DECODING && s[HOLDING] == 0.0 && end[4] == 0.0
+        let hide: [f32; 7] = [900.0,336.0,3.0,4800.0,12.0,1.0,1.0]
+        assert theme_host(-73,mut s,mut hide) == 0
+        assert s[REVEAL] == 1.0-s[MINI] && s[STAGE] == IDLE
+        let still: [f32; 7] = [900.0,336.0,3.0,6000.0,14.0,0.0,1.0]
+        assert theme_host(-73,mut s,mut still) == 0 && still[4] == 0.0
+        let next: [f32; 7] = [900.0,336.0,3.0,6001.0,15.0,1.0,1.0]
+        assert theme_host(-73,mut s,mut next) == 1
+        assert s[RELEASE_MS] == 600.0 && s[REVEAL] == 1.0 && s[MINI] == mini.to_f32()
+        assert s[109] == 0.0 && s[PLAYHEAD] == 0.0 && s[TIME] == 15.0 && s[MOVING] == 1.0
+    }
+}
+
+test "theme host validates library changes and permits replacing a theme at capacity" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 3] = [0.0,23.0,70.0]
+    assert theme_host(-74,mut s,mut p) == 0 && s[THEME_INDEX] == 22.0
+    p[2] = -3.0
+    assert theme_host(-74,mut s,mut p) == 0 && s[THEME_INDEX] == 0.0
+    p[0] = 1.0
+    p[2] = 7.0
+    assert theme_host(-74,mut s,mut p) == 0 && s[THEME_INDEX] == 7.0
+    p[2] = 23.0
+    assert theme_host(-74,mut s,mut p) == -1 && s[THEME_INDEX] == 7.0
+    p[0] = 2.0
+    assert theme_host(-74,mut s,mut p) == 2 && s[THEME_INDEX] == 23.0
+    assert theme_host(-74,mut s,mut p) == -1
+    p[1] = 24.0
+    p[2] = 24.0
+    assert theme_host(-74,mut s,mut p) == 0 && s[THEME_INDEX] == 23.0
+    p[2] = 3.0
+    assert theme_host(-74,mut s,mut p) == 1 && s[THEME_INDEX] == 3.0 && s[THEME_COUNT] == 24.0
+    p[0] = 4.0
+    assert theme_host(-74,mut s,mut p) == 0 && s[FLOAT_ART] == 3.0
+    p[0] = 5.0
+    for action in 20..=67 {
+        p[2] = action.to_f32()
+        let edit = (action >= 22 && action <= 27) || (action >= 64 && action <= 66)
+        let expected: i32 = if edit { 29 } else if action <= 21 { 0 } else { -1 }
+        assert theme_host(-74,mut s,mut p) == expected
+    }
+}
+
+test "theme host preserves the current slot on removal and protects the final theme" {
+    let s: [f32; 64] = [0.0; 64]
+    for count in 1..=24 {
+        for old in 0..count {
+            for removed in 0..count {
+                s[THEME_COUNT] = count.to_f32()
+                s[THEME_INDEX] = old.to_f32()
+                let p: [f32; 3] = [3.0,count.to_f32(),removed.to_f32()]
+                let status = theme_host(-74,mut s,mut p)
+                if count == 1 {
+                    assert status == 0 && s[THEME_COUNT] == 1.0 && s[THEME_INDEX] == 0.0
+                    continue
+                }
+                assert status == 1 && s[THEME_COUNT] == (count-1).to_f32()
+                let selected = s[THEME_INDEX].to_u64()
+                if old == removed { assert selected == 0 }
+                else {
+                    let original = if selected >= removed { selected+1 } else { selected }
+                    assert original == old
+                }
+            }
+        }
+    }
+}
+
+test "theme host drafts open at home and duplicate without switching tabs" {
+    let form: [f32; 5] = [0.0; 5]
+    let p: [f32; 3] = [0.0,2.0,1.0]
+    assert theme_host(-75,mut form,mut p) == 1
+    assert form[0] == 1.0 && form[2] == 1.0 && form[3] == 1.0 && form[4] == 188.0
+    p[0] = 1.0
+    assert theme_host(-75,mut form,mut p) == 1 && form[4] == 112.0
+    assert theme_host(-75,mut form,mut p) == 0
+    p[0] = 2.0
+    assert theme_host(-75,mut form,mut p) == 1
+    assert form[0] == 2.0 && form[1] == 1.0 && form[2] == 0.0 && form[3] == 0.0
+    assert theme_host(-75,mut form,mut p) == -1
+    p[0] = 0.0
+    p[1] = 1.0
+    p[2] = 0.0
+    assert theme_host(-75,mut form,mut p) == 1
+    assert form[1] == 0.0 && form[2] == 1.0 && form[3] == 0.0
+}
+
+test "theme host maps all sixteen sliders to values, units and document actions" {
+    let code = compile_skin(theme_table(r#"{"material":"metal","effect":"helix"}"#)?,0)?
+    let controls: [f32; 104] = [0.0; 104]
+    assert theme_controls(code,mut controls) == 0
+    for i in 0..16 {
+        let p: [f32; 5] = [i.to_f32(),-1.0,0.0,0.0,0.0]
+        let ms = i >= 4 && i < 14
+        let scale: f32 = if ms { 1.0 } else { 100.0 }
+        let initial = theme_host(-76,mut controls,mut p)
+        assert initial == std.f32.round(parameter_default(i)*scale).to_i32()
+        assert (p[3] == 1.0) == ms && p[4] == 8.0+i.to_f32()
+        p[1] = 0.0
+        assert theme_host(-76,mut controls,mut p) == std.f32.round(parameter_min(i)*scale).to_i32()
+        p[1] = p[2]
+        assert theme_host(-76,mut controls,mut p) == std.f32.round(parameter_max(i)*scale).to_i32()
+        p[1] += 1.0
+        assert theme_host(-76,mut controls,mut p) == -1
+    }
+}
+
+test "theme host bounds fields and only opens content views while idle" {
+    let s: [f32; 64] = [0.0; 64]
+    let limits: [f32; 6] = [0.0; 6]
+    assert theme_host(-77,mut s,mut limits) == 0
+    assert limits[0] == 7.0 && limits[1] == 24.0 && limits[2] == 36.0
+    assert limits[3] == 22.0 && limits[4] == 100.0 && limits[5] == 80.0
+    let p: [f32; 2] = [1.0,1.0]
+    assert theme_host(-78,mut s,mut p) == 1
+    s[PHASE] = LISTENING
+    assert theme_host(-78,mut s,mut p) == 0
+    s[PHASE] = IDLE
+    p[1] = 0.0
+    assert theme_host(-78,mut s,mut p) == 0
+    p[0] = 0.0
+    p[1] = 1.0
+    assert theme_host(-78,mut s,mut p) == 0
+}
+
+test "theme host rejects unknown operations, short buffers and invalid indices before mutation" {
+    let s: [f32; 6900] = [0.0; 6900]
+    let p: [f32; 128] = [0.0; 128]
+    let empty: Vec<f32> = []
+    for op in 71..=78 { assert theme_host(-op.to_i32(),mut s,mut empty) == -1 }
+    assert theme_host(-79,mut s,mut p) == -1 && theme_host(-70,mut s,mut p) == -1
+    assert theme_host(-71,mut s[0..127],mut p) == -1 && theme_host(-71,mut s,mut p[0..127]) == -1
+    assert theme_host(-72,mut s[0..6851],mut p) == -1
+    assert theme_host(-73,mut s,mut p[0..6]) == -1 && theme_host(-73,mut s,mut p) == -1
+    assert theme_host(-74,mut s[0..63],mut p) == -1 && theme_host(-74,mut s,mut p) == -1
+    assert theme_host(-75,mut s[0..4],mut p) == -1 && theme_host(-76,mut s[0..103],mut p) == -1
+    assert theme_host(-77,mut s,mut p[0..5]) == -1 && theme_host(-78,mut s[0..63],mut p) == -1
+    s[THEME_COUNT] = 3.0
+    s[THEME_INDEX] = 2.0
+    p[0] = 3.0
+    p[1] = 3.0
+    p[2] = 1.5
+    assert theme_host(-74,mut s,mut p) == -1
+    assert s[THEME_COUNT] == 3.0 && s[THEME_INDEX] == 2.0
+    p[0] = 16.0
+    assert theme_host(-76,mut s,mut p) == -1
 }

@@ -1,0 +1,4 @@
+Package {
+    name: "build_android"
+    entry: "build_android.main"
+}

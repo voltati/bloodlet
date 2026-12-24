@@ -1,0 +1,176 @@
+namespace blood_asr
+
+// Match the offline recognizers in sherpa-onnx v2.0.4 (features.h,
+// offline-stream.cc, offline-recognizer-{transducer-nemo,whisper}-impl.h)
+// and kaldi-native-fbank v1.23.3. Input is normalized mono PCM at 16 kHz.
+const MEL_WINDOW: u64 = 400
+const MEL_HOP: u64 = 160
+
+/// Offline NeMo per_feature normalization, [T,bands]. Unsupported
+/// dimensions and audio shorter than half a hop yield no frames.
+pub fn nemo_features(samples: [f32], bands: u64) -> Vec<f32> {
+    if bands != 80 && bands != 128 { return [] }
+    log_mel(samples,bands,false)
+}
+
+/// Channel-major [80,T], up to 2950 frames. The decoder appends its own zero tail.
+pub fn whisper_features(samples: [f32]) -> Vec<f32> {
+    log_mel(samples,80,true)
+}
+
+// Slaney triangles are linear in Hz, with area normalization. Each FFT
+// bin contributes to at most two triangles; keep only nonzero weights.
+@derive(Copy)
+struct MelBand { first: u64, offset: u64, end: u64 }
+struct MelFilters { bands: Vec<MelBand>, weights: Vec<f32> }
+
+fn mel_to_hz(mel: f32) -> f32 {
+    if mel <= 15.0 { return (200.0/3.0)*mel }
+    1000.0*std.f32.exp((mel-15.0)*0.06875177742094911)
+}
+
+fn mel_filters(nfft: u64, count: u64, max_hz: f32) -> MelFilters {
+    let step = (15.0+14.545078505785561*std.f32.ln(max_hz/1000.0))/(count+1).to_f32()
+    let spacing = 16000.0/nfft.to_f32()
+    let weights = Vec.with_capacity<f32>(nfft+2)
+    let bands = Vec.with_capacity<MelBand>(count)
+    let left: f32 = 0.0
+    let center = mel_to_hz(step)
+    for i in 0..count {
+        let right = mel_to_hz((i+2).to_f32()*step)
+        let scale = 2.0/(right-left)
+        let offset = weights.len()
+        let first = (left/spacing).to_u64()+1
+        for bin in first..=nfft/2 {
+            let hz = bin.to_f32()*spacing
+            if hz >= right { break }
+            let slope = if hz <= center { (hz-left)/(center-left) } else { (right-hz)/(right-center) }
+            weights.push(scale*slope)
+        }
+        bands.push(MelBand { first, offset, end:weights.len() })
+        left = center
+        center = right
+    }
+    MelFilters { bands, weights }
+}
+
+fn mel_energies(filters: MelFilters, power: [f32], mut energies: [f32]) {
+    for i in 0..filters.bands.len() {
+        let band = filters.bands[i]
+        let sum: f32 = 0.0
+        let bin = band.first
+        for j in band.offset..band.end {
+            sum += filters.weights[j]*power[bin]
+            bin += 1
+        }
+        energies[i] = sum
+    }
+}
+
+fn mel_window(whisper: bool, mut window: [f32]) {
+    // Periodic Hann for Whisper; sherpa's offline NeMo recognizer
+    // retains the default Povey window (symmetric Hann to power 0.85).
+    let period: f64 = if whisper { 400.0 } else { 399.0 }
+    for j in 0..MEL_WINDOW {
+        let hann = 0.5-0.5*std.f64.cos(std.f64.TAU/period*j.to_f64())
+        window[j] = if whisper { hann.to_f32() } else { std.f64.pow(hann,0.85).to_f32() }
+    }
+}
+
+// With snip_edges=false the first midpoint is at sample 80. Both
+// boundaries are repeated by reflection: -1 -> 0 and n -> n-1.
+fn mel_frame(samples: [f32], t: u64, window: [f32], preemph: f32, mut frame: [f32]) {
+    let start = (t*MEL_HOP).to_i64()-((MEL_WINDOW-MEL_HOP)/2).to_i64()
+    let n = samples.len().to_i64()
+    if start >= 0 && start+MEL_WINDOW.to_i64() <= n {
+        let base = start.to_u64()
+        for j in 0..MEL_WINDOW { frame[j] = samples[base+j] }
+    } else {
+        for j in 0..MEL_WINDOW {
+            let k = start+j.to_i64()
+            while k < 0 || k >= n {
+                k = if k < 0 { -k-1 } else { 2*n-1-k }
+            }
+            frame[j] = samples[k.to_u64()]
+        }
+    }
+    // No dither or DC removal. Preemphasis restarts in every frame.
+    let previous = frame[0]
+    for j in 0..MEL_WINDOW {
+        let sample = frame[j]
+        frame[j] = (sample-preemph*previous)*window[j]
+        previous = sample
+    }
+}
+
+fn nemo_normalize(mut features: [f32], frames: u64, bands: u64) {
+    // OfflineStream uses population variance. Sum in f64 so a constant
+    // log-energy (especially silence) stays exactly zero after centering.
+    let mean: [f64; 128] = [0.0; 128]
+    let variance: [f64; 128] = [0.0; 128]
+    for t in 0..frames {
+        for b in 0..bands { mean[b] += features[t*bands+b].to_f64() }
+    }
+    for b in 0..bands { mean[b] = mean[b]/frames.to_f64() }
+    for t in 0..frames {
+        for b in 0..bands {
+            let d = features[t*bands+b].to_f64()-mean[b]
+            variance[b] += d*d
+        }
+    }
+    let inv_std: [f64; 128] = [0.0; 128]
+    for b in 0..bands {
+        inv_std[b] = 1.0/(std.f64.sqrt(variance[b]/frames.to_f64())+0.00001)
+    }
+    for t in 0..frames {
+        for b in 0..bands {
+            let i = t*bands+b
+            features[i] = ((features[i].to_f64()-mean[b])*inv_std[b]).to_f32()
+        }
+    }
+}
+
+fn log_mel(samples: [f32], bands: u64, whisper: bool) -> Vec<f32> {
+    let frames = (samples.len()+MEL_HOP/2)/MEL_HOP
+    if frames == 0 { return [] }
+    // sherpa truncates before computing the global peak, reserving at
+    // least 50 tail frames within the 3000-frame encoder limit.
+    if whisper { frames = std.num.min(frames,2950) }
+    let nfft: u64 = if whisper { 400 } else { 512 }
+    let preemph: f32 = if whisper { 0.0 } else { 0.97 }
+    // NeMo overrides the lower cutoff only; high_freq=-400 means 7600 Hz.
+    let filters = mel_filters(nfft,bands,if whisper { 8000.0 } else { 7600.0 })
+    let plan = fft_plan(nfft)
+    let window: [f32; 400] = [0.0; 400]
+    mel_window(whisper,mut window)
+    let frame: [f32; 512] = [0.0; 512]
+    let power: [f32; 257] = [0.0; 257]
+    let energies: [f32; 128] = [0.0; 128]
+    let scratch = Vec.filled<FftPoint>(nfft/2,FftPoint { re:0.0, im:0.0 })
+    let features = Vec.filled<f32>(bands*frames,0.0)
+    let peak: f32 = -10.0
+    for t in 0..frames {
+        mel_frame(samples,t,window,preemph,mut frame)
+        fft_power(plan,frame,mut scratch,mut power)
+        mel_energies(filters,power,mut energies)
+        if whisper {
+            for b in 0..bands {
+                let value = std.f32.log10(std.f32.max(energies[b],1e-10))
+                peak = std.f32.max(peak,value)
+                features[b*frames+t] = value
+            }
+        } else {
+            for b in 0..bands {
+                features[t*bands+b] = std.f32.ln(energies[b]+std.f32.EPSILON/2.0)
+            }
+        }
+    }
+    if whisper {
+        for value in mut features {
+            value = (std.f32.max(value,peak-8.0)+4.0)/4.0
+        }
+    } else {
+        nemo_normalize(mut features,frames,bands)
+    }
+    features
+}

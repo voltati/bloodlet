@@ -1,0 +1,180 @@
+namespace goccia_audio
+
+test "preference schema round trips legacy keys and types, including both app lists" {
+    let empty: Vec<u8> = []
+    let out: [u8; 512] = [0; 512]
+    let n = data(111,0,0,0,empty,empty,mut out)
+    assert n > 128 && data(111,0,0,0,empty,empty,mut out[0..128]) == -n
+    let fields = std.text.from_utf8_lossy(out[0..n.to_u64()]).split("\0")
+    assert fields.len() == 32 && fields[0] == "goccia" && fields[1] == "notes" && fields[2] == "[]"
+    assert fields[3] == "32" && fields[4] == "297"
+    let keys = ["style","floatingSize","model","hold","direct","follow","history","auto","appMode"]
+    let values = ["Glass","200","ImportedParakeet","false","true","false","true","false","Allow"]
+    let packed: [f32; 297] = [0.0; 297]
+    let k: u64 = 0
+    for i in 0..keys.len() {
+        assert fields[5+3*i] == keys[i]
+        assert fields[6+3*i] == (if i >= 3 && i < 8 { "boolean" } else { "string" })
+        let value = values[i]
+        packed[k] = value.len().to_f32()
+        k += 1
+        for j in 0..value.len() { packed[k+j] = value.byte(j).to_f32() }
+        k += value.len()
+    }
+    let s: [f32; 64] = [0.0; 64]
+    restore(mut s,packed)
+    for i in 0..keys.len() {
+        assert resource(std.num.parse_i64(fields[7+3*i])?.to_i32(),s) == values[i]
+    }
+    assert resource(119,s) == "Allow"
+    s[MODE] = 2.0
+    assert resource(119,s) == "Block"
+}
+
+test "storage writes follow accepted effects and preserve delivery flags" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 4] = [30.0,1.0,0.0,0.0]
+    assert storage_host(-93,mut s,mut p) == SAVE && p[3] == 1.0
+    p[0] = 20.0
+    assert storage_host(-93,mut s,mut p) == SAVE_THEME && p[3] == 1.0
+    s[THEME_COUNT] = 1.0
+    assert storage_host(-93,mut s,mut p) == IGNORE && p[3] == 0.0
+    p[0] = 35.0
+    assert storage_host(-93,mut s,mut p) == REFILTER && p[3] == 1.0
+    p[0] = 37.0
+    assert storage_host(-93,mut s,mut p) == OPEN_ACCESSIBILITY && p[3] == 1.0
+    p[2] = 1.0
+    assert storage_host(-93,mut s,mut p) == STOP_OVERLAY && p[3] == 1.0
+    assert storage_host(-93,mut s,mut p) == START_OVERLAY && p[3] == 1.0
+    p[0] = 54.0
+    s[PHASE] = DECODING
+    s[FLOATING] = 1.0
+    s[HISTORY] = 1.0
+    assert storage_host(-93,mut s,mut p) == DELIVER
+    assert p[0] == 30.0 && p[1] == 1.0 && p[2] == 1.0 && p[3] == 0.0
+}
+
+test "catalog queries preserve the pending scan and reject invalid rows atomically" {
+    let s: [f32; 66] = [0.0; 66]
+    let p: [f32; 4] = [0.0,1.0,0.0,0.0]
+    s[LOADING] = 1.0
+    s[PAGE] = FILTER
+    s[MODE] = 2.0
+    assert storage_host(-94,mut s,mut p[0..3]) == 0 && s[LOADING] == 1.0
+    assert s[APPS] == 2.0 && s[64] == 1.0 && s[65] == 0.0
+    assert dispatch(mut s,201) == TOGGLE_APP && s[ARG] == 1.0
+    p[0] = 1.0
+    p[1] = 0.0
+    assert storage_host(-94,mut s,mut p) == -1
+    p[2] = 0.5
+    assert storage_host(-94,mut s,mut p[0..3]) == -1
+    assert s[LOADING] == 1.0 && s[APPS] == 2.0 && s[64] == 1.0
+    assert storage_host(-94,mut s,mut p[0..1]) == 0
+    assert s[LOADING] == 0.0 && s[APPS] == 0.0 && dispatch(mut s,200) == IGNORE
+}
+
+test "model worker results preserve selection on failure and save successful changes only" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 1] = [0.0]
+    let action: [f32; 4] = [0.0; 4]
+    s[PAGE] = MODELS
+    assert storage_host(-95,mut s,mut p) == IGNORE && s[IMPORTING] == 0.0
+    for kind in 2..4 {
+        p[0] = 1.0
+        assert storage_host(-95,mut s,mut p) == READ_ZIP
+        assert storage_host(-95,mut s,mut p) == IGNORE
+        assert storage_host(-96,mut s,mut p) == -1
+        p[0] = kind.to_f32()
+        action[0] = storage_host(-96,mut s,mut p).to_f32()
+        assert p[0] == 26.0 && storage_host(-93,mut s,mut action) == SAVE
+        assert action[3] == 1.0 && s[MODEL] == kind.to_f32() && s[IMPORTED] == s[MODEL]
+        p[0] = 1.0
+        assert storage_host(-95,mut s,mut p) == READ_ZIP
+        p[0] = 0.0
+        action[0] = storage_host(-96,mut s,mut p).to_f32()
+        assert p[0] == 27.0 && storage_host(-93,mut s,mut action) == REFRESH
+        assert action[3] == 0.0 && s[MODEL] == kind.to_f32()
+    }
+    assert dispatch(mut s,REMOVE_MODEL) == DELETE_MODEL
+    p[0] = 0.0
+    assert storage_host(-97,mut s,mut p) == IMPORT_FAILED && p[0] == 29.0
+    assert dispatch(mut s,IMPORT_FAILED) == REFRESH && s[MODEL] == 3.0
+    assert dispatch(mut s,REMOVE_MODEL) == DELETE_MODEL
+    p[0] = 1.0
+    assert storage_host(-97,mut s,mut p) == REMOVED_MODEL && p[0] == 28.0
+    assert dispatch(mut s,REMOVED_MODEL) == SAVE && s[MODEL] == 0.0
+    assert storage_host(-97,mut s,mut p) == -1
+}
+
+test "ZIP directory and compressed byte limits are independent of unpacked limits" {
+    let count: [f32; 1] = [32.0]
+    let spare: [f32; 1] = [0.0]
+    assert storage_host(-98,mut count,mut spare) == 255
+    let bad_counts: [f32; 4] = [-1.0,0.0,1.5,33.0]
+    for v in bad_counts {
+        count[0] = v
+        assert storage_host(-98,mut count,mut spare) == -1
+    }
+    let out: [u8; 32] = [0; 32]
+    let empty: Vec<u8> = []
+    assert data(113,0,-1,0,empty,empty,mut out) == -1
+    assert data(113,0,536870912,0,empty,empty,mut out) == -1
+    assert data(113,0,536870913,0,empty,empty,mut out) == 1 && out[0] == '1'
+    assert data(113,0,3892314111,0,empty,empty,mut out) == 10
+    assert std.text.from_utf8_lossy(out[0..10]) == "3355443199"
+    assert data(113,0,9000000000,0,empty,empty,mut out) == 10
+    assert std.text.from_utf8_lossy(out[0..10]) == "3355443200"
+}
+
+test "ZIP verification compares every bit of size and CRC before probing" {
+    let out: [u8; 1] = [0]
+    let report = std.bytes.of_str("2147483647\04294967295")
+    assert data(114,0,0,0,report,report,mut out) == 0
+    for mismatch in ["2147483646\04294967295","2147483647\04294967294"] {
+        assert data(114,0,0,0,report,std.bytes.of_str(mismatch),mut out) == -1
+    }
+    for bad in ["","0\01","2147483648\00","1\0-1","1\04294967296","1\01\0"] {
+        let raw = std.bytes.of_str(bad)
+        assert data(114,0,0,0,raw,raw,mut out) == -1
+    }
+}
+
+test "publication, removal and restart use the same fixed private paths" {
+    let empty: Vec<u8> = []
+    let out: [u8; 128] = [0; 128]
+    let n = data(112,0,0,0,empty,empty,mut out)
+    assert std.text.from_utf8_lossy(out[0..n.to_u64()]) == "model-import\0model-previous\0model-staging\0kind\0import.zip\0131072\015"
+    n = data(116,0,0,0,empty,empty,mut out)
+    assert std.text.from_utf8_lossy(out[0..n.to_u64()]) == "model-staging\0model-import\0"
+    n = data(116,1,0,0,empty,empty,mut out)
+    assert std.text.from_utf8_lossy(out[0..n.to_u64()]) == "model-import\0model-previous\0model-staging\0model-import\0"
+    n = data(115,0,0,1,empty,empty,mut out)
+    assert std.text.from_utf8_lossy(out[0..n.to_u64()]) == "model-previous\0model-import\0"
+    assert data(115,1,0,1,empty,empty,mut out) == 0
+    assert data(115,0,0,0,empty,empty,mut out) == 0
+    assert data(117,0,0,0,empty,empty,mut out) == -1
+    n = data(117,1,0,0,empty,empty,mut out)
+    assert std.text.from_utf8_lossy(out[0..n.to_u64()]) == "model-import\0model-staging\0"
+}
+
+test "storage bridge rejects unknown commands and incomplete or invalid arguments" {
+    let s: [f32; 64] = [0.0; 64]
+    let p: [f32; 4] = [30.0,1.0,0.0,0.0]
+    let none: Vec<f32> = []
+    assert storage_host(-99,mut s,mut p) == -1
+    assert storage_host(-93,mut s,mut p[0..3]) == -1
+    p[0] = 30.5
+    assert storage_host(-93,mut s,mut p) == -1 && s[HOLD] == 0.0
+    assert storage_host(-95,mut s,mut p) == -1
+    s[MODE] = 0.5
+    p[0] = 30.0
+    assert storage_host(-93,mut s,mut p) == -1 && s[HOLD] == 0.0
+    for i in 93..99 {
+        assert storage_host(-i.to_i32(),mut none,mut p) == -1
+    }
+    let out: [u8; 8] = [0; 8]
+    let empty: Vec<u8> = []
+    assert data(119,0,0,0,empty,empty,mut out) == -1
+    assert data(115,2,0,0,empty,empty,mut out) == -1
+    assert data(116,0,0,0,std.bytes.of_str("../"),empty,mut out) == -1
+}

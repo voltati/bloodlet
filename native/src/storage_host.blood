@@ -1,0 +1,175 @@
+namespace goccia_audio
+
+const STORAGE_ACTION: i32 = -93
+const CATALOG_ROWS: i32 = -94
+const IMPORT_DOCUMENT: i32 = -95
+const INSTALLED_RESULT: i32 = -96
+const REMOVED_RESULT: i32 = -97
+const ZIP_DIRECTORY: i32 = -98
+
+priv fn storage_flag(v: f32) -> bool {
+    v == 0.0 || v == 1.0
+}
+
+priv fn storage_number(v: f32, limit: f32) -> bool {
+    v >= 0.0 && v <= limit && std.f32.floor(v) == v
+}
+
+// Keep host_action's delivery fields intact. Slot 3 requests a single
+// settings write, after any theme edit and before launching Android effects.
+priv fn storage_action(mut state: [f32], mut p: [f32]) -> i32 {
+    if p.len() < 4 || !storage_flag(p[1]) || !storage_flag(p[2]) { return -1 }
+    if p[0] == 0.0 || !storage_number(p[0],16777215.0) { return -1 }
+    let effect = host_action(mut state,mut p)
+    let save = effect == SAVE || effect == SAVE_THEME || effect == REFILTER
+        || effect == OPEN_ACCESSIBILITY || effect == START_OVERLAY || effect == STOP_OVERLAY
+    p[3] = if save { 1.0 } else { 0.0 }
+    effect
+}
+
+// A query can change while the launcher scan is still on the I/O thread.
+// Only the scan callback clears LOADING. Reject partial rows atomically.
+priv fn catalog_rows(mut state: [f32], rows: [f32]) -> i32 {
+    if rows.is_empty() || rows.len()-1 > state.len()-64 { return -1 }
+    for v in rows { if !storage_flag(v) { return -1 } }
+    if rows[0] == 1.0 { state[LOADING] = 0.0 }
+    state[APPS] = (rows.len()-1).to_f32()
+    for i in 1..rows.len() { state[63+i] = rows[i] }
+    0
+}
+
+// The worker reports a probed model kind (zero on failure) or the result
+// of removing the active directory. Dispatch the event on the main looper
+// through the usual model_event path so failed imports never select a model.
+priv fn model_result(op: i32, mut p: [f32]) -> i32 {
+    let value = p[0]
+    if op == REMOVED_RESULT {
+        if !storage_flag(value) { return -1 }
+        p[0] = if value == 1.0 { 28.0 } else { 29.0 }
+        return if value == 1.0 { REMOVED_MODEL } else { IMPORT_FAILED }
+    }
+    if value == 0.0 {
+        p[0] = 27.0
+        return IMPORT_FAILED
+    }
+    if value != 2.0 && value != 3.0 { return -1 }
+    p[0] = 26.0
+    if value == 2.0 { IMPORT_WHISPER } else { IMPORT_PARAKEET }
+}
+
+fn storage_host(op: i32, mut state: [f32], mut buffer: [f32]) -> i32 {
+    if op == ZIP_DIRECTORY {
+        // Check the whole central directory before iterating it. import_plan
+        // separately bounds and validates the non-directory entries.
+        if state.is_empty() { return -1 }
+        let count = state[0]
+        if count == 0.0 || !storage_number(count,32.0) { return -1 }
+        return IMPORT_PATH.to_i32()
+    }
+    if !valid_state(state) || buffer.is_empty() { return -1 }
+    if !storage_number(state[PAGE],CREDITS) || !storage_number(state[PHASE],DECODING)
+        || !storage_number(state[MODE],2.0) || !storage_number(state[APPS],(state.len()-64).to_f32())
+        || !storage_flag(state[IMPORTING]) { return -1 }
+    match op {
+        STORAGE_ACTION => storage_action(mut state,mut buffer),
+        CATALOG_ROWS => catalog_rows(mut state,buffer),
+        IMPORT_DOCUMENT => {
+            if !storage_flag(buffer[0]) { return -1 }
+            if buffer[0] == 0.0 { return IGNORE }
+            dispatch(mut state,START_IMPORT)
+        },
+        INSTALLED_RESULT | REMOVED_RESULT => {
+            if state[IMPORTING] != 1.0 { return -1 }
+            model_result(op,mut buffer)
+        },
+        _ => -1
+    }
+}
+
+const PREFERENCE_SCHEMA: i32 = 111
+const MODEL_STORAGE: i32 = 112
+const ARCHIVE_LIMIT: i32 = 113
+const VERIFY_ENTRY: i32 = 114
+const RECOVER_FILES: i32 = 115
+const PUBLISH_FILES: i32 = 116
+const REMOVE_FILES: i32 = 117
+
+// The same slot mapping drives restore(), string_value() and Android's
+// typed editor. Names and values must stay compatible with old installs.
+priv fn preference_schema(mut bytes: std.bytes.Bytes) {
+    let limit: u64 = 32
+    bytes.push_str("goccia\0notes\0[]\0${limit}\0${MODE*(limit+1)}")
+    for slot in 1..=MODE {
+        let field = preference_field(slot)
+        bytes.push_byte(0)
+        append_column(mut bytes,preference_name(field))
+        let flag = field >= HOLD && field <= AUTOMATIC
+        append_column(mut bytes,if flag { "boolean" } else { "string" })
+        bytes.push_u64(110+slot)
+    }
+}
+
+const ACTIVE_DIR: str = "model-import"
+const BACKUP_DIR: str = "model-previous"
+const STAGING_DIR: str = "model-staging"
+const MAX_ARCHIVE: u64 = 3200*1024*1024
+const COPY_BLOCK: u64 = 128*1024
+const PROBE_SECONDS: u64 = 15
+
+// Emit pairs of private paths only. Android stops at the first failed
+// rename and uses the same recovery plan as a restart after interruption.
+priv fn model_moves(op: i32, active: bool, backup: bool, mut bytes: std.bytes.Bytes) -> bool {
+    if op == RECOVER_FILES {
+        if !active && backup {
+            append_column(mut bytes,BACKUP_DIR)
+            append_column(mut bytes,ACTIVE_DIR)
+        }
+    } else if op == PUBLISH_FILES {
+        if active {
+            append_column(mut bytes,ACTIVE_DIR)
+            append_column(mut bytes,BACKUP_DIR)
+        }
+        append_column(mut bytes,STAGING_DIR)
+        append_column(mut bytes,ACTIVE_DIR)
+    } else if op == REMOVE_FILES && active {
+        append_column(mut bytes,ACTIVE_DIR)
+        append_column(mut bytes,STAGING_DIR)
+    } else { return false }
+    true
+}
+
+// ZIP lengths and unsigned CRC32 values stay decimal across JNI. Reject
+// even matching malformed reports, including ZipEntry's unknown (-1).
+priv fn verified_entry(expected: str, actual: str) -> bool fails { std.Malformed } {
+    if expected != actual || expected.len() > 21 { return false }
+    let pair = expected.split("\0")
+    if pair.len() != 2 || asset_number(pair[0],MAX_ASSET)? == 0 { return false }
+    let _ = asset_number(pair[1],4294967295)?
+    true
+}
+
+fn storage_request(op: i32, arg: i32, time: i64, model: i32, a: str, b: str,
+                   mut bytes: std.bytes.Bytes) -> bool {
+    if op == VERIFY_ENTRY {
+        if arg != 0 || time != 0 || model != 0 { return false }
+        return try { verified_entry(a,b)? } catch { std.Malformed { .. } => false }
+    }
+    if !a.is_empty() || !b.is_empty() { return false }
+    if op >= RECOVER_FILES && op <= REMOVE_FILES {
+        if time != 0 || arg < 0 || arg > 1 || model < 0 || model > 1 { return false }
+        return model_moves(op,arg == 1,model == 1,mut bytes)
+    }
+    if arg != 0 || model != 0 { return false }
+    if op == ARCHIVE_LIMIT {
+        if time <= STORAGE_MARGIN.to_i64() { return false }
+        bytes.push_u64(std.num.min(MAX_ARCHIVE,time.to_u64()-STORAGE_MARGIN))
+        return true
+    }
+    if time != 0 { return false }
+    if op == PREFERENCE_SCHEMA {
+        preference_schema(mut bytes)
+    } else if op == MODEL_STORAGE {
+        bytes.push_str("${ACTIVE_DIR}\0${BACKUP_DIR}\0${STAGING_DIR}\0kind\0import.zip\0${COPY_BLOCK}\0${PROBE_SECONDS}")
+    } else { return false }
+    true
+}

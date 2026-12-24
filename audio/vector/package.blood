@@ -1,0 +1,5 @@
+Package {
+    name: "goccia_vector"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["bench_pairwise", "bench_lookup"] }
+}

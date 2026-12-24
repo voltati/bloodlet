@@ -19,12 +19,7 @@ internal fun Context.modelFiles(model:Model,paths:List<String>):File? = try {
         dir.deleteRecursively()
         if(step(9)!="extract" || !tmp.mkdirs()) return null
         try {
-            val written=entries.mapIndexed { i,entry ->
-                CheckedInputStream(zip.getInputStream(entry),CRC32()).use { input ->
-                    val size=File(tmp,names[i]).outputStream().use { input.copyTo(it,128*1024) }
-                    "$size\u0000${input.checksum.value}"
-                }
-            }
+            val written=entries.mapIndexed { i,entry -> zip.extract(entry,File(tmp,names[i]),entry.size) }
             ready.takeIf { step(10,written.joinToString("\u0000"))=="publish" && tmp.renameTo(ready) }
         } finally { tmp.deleteRecursively() }
     }

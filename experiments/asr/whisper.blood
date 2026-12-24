@@ -1,0 +1,163 @@
+namespace blood_asr
+
+// Multilingual Whisper models with the standard tokenizer and 80 mel bins.
+const WHISPER_BINS: u64 = 80
+const WHISPER_VOCAB: u64 = 51865
+const WHISPER_CONTEXT: u64 = 448
+const WHISPER_EOT: i32 = 50257
+
+// Sherpa appends up to ten seconds of zeros after normalization. The
+// extractor caps the real frames at 2950 to leave at least 50 for EOT.
+fn whisper_pad(features: [f32]) -> Vec<f32> {
+    let frames = features.len()/WHISPER_BINS
+    let padded = std.num.min(frames+1000,3000)
+    let mel = Vec.filled<f32>(WHISPER_BINS*padded,0.0)
+    for bin in 0..WHISPER_BINS {
+        mel.items.copy_from_slice(bin*padded,features,bin*frames,frames)
+    }
+    mel
+}
+
+fn whisper_limit(frames: u64) -> u64 {
+    std.num.min(frames*6/100,WHISPER_CONTEXT/2)
+}
+
+struct WhisperSearch {
+    input: [i64; 4],
+    count: u64 = 4,
+    offset: i64 = 0,
+    ids: Vec<i32> = []
+}
+
+fn whisper_prompt(italian: bool) -> WhisperSearch {
+    let language: i64 = if italian { 50274 } else { 50259 }
+    // Start of transcript, language, transcribe, no timestamps.
+    WhisperSearch { input: [50258,language,50359,50363] }
+}
+
+// In sherpa's untimed mode the complete vocabulary participates in argmax.
+// Control tokens advance the cache but have no entry in the text vocabulary.
+fn WhisperSearch.accept(mut s: WhisperSearch, id: i32) -> bool {
+    if id == WHISPER_EOT { return false }
+    if id < WHISPER_EOT { s.ids.push(id) }
+    s.offset += s.count.to_i64()
+    s.input[0] = id.to_i64()
+    s.count = 1
+    true
+}
+
+fn whisper_argmax(logits: [f32], count: u64) -> i32 {
+    if count == 0 || logits.len() != WHISPER_VOCAB*count { return -1 }
+    let row = logits.len()-WHISPER_VOCAB
+    let best = row
+    let score = logits[row]
+    for i in (row+1)..logits.len() {
+        if logits[i] > score {
+            best = i
+            score = logits[i]
+        }
+    }
+    if !std.f32.is_finite(score) { return -1 }
+    (best-row).to_i32()
+}
+
+fn whisper_encode(r: Asr, move features: Vec<f32>, mut cross: [u64]) -> bool needs { std.Unsafe, Ort } {
+    let mel = whisper_pad(features)
+    let shape: [i64; 3] = [1,WHISPER_BINS.to_i64(),(mel.len()/WHISPER_BINS).to_i64()]
+    let inputs: [u64; 1] = [ort_floats(r,shape,mel)]
+    defer ort_free(r,mut inputs)
+    ort_run(r,r.encoder,inputs,mut cross)
+}
+
+// Cache order follows the decoder signature: self K/V, then cross K/V.
+// Only the self-attention pair is replaced after each successful step.
+fn whisper_step(r: Asr, mut cache: [u64], s: WhisperSearch) -> i32 needs { std.Unsafe, Ort } {
+    let shape: [i64; 2] = [1,s.count.to_i64()]
+    let scalar: [i64; 1] = [1]
+    let offset: [i64; 1] = [s.offset]
+    let feed: [u64; 2] = [
+        ort_i64(r,shape,s.input[0..s.count]),
+        ort_i64(r,scalar,offset)
+    ]
+    defer ort_free(r,mut feed)
+    let inputs: [u64; 6] = [feed[0],cache[0],cache[1],cache[2],cache[3],feed[1]]
+    let outputs: [u64; 3] = [0; 3]
+    if !ort_run(r,r.decoder,inputs,mut outputs) { return -1 }
+    ort_free(r,mut cache[0..2])
+    cache[0] = outputs[1]
+    cache[1] = outputs[2]
+    let logits = ort_read(r,outputs[0],WHISPER_VOCAB*s.count)
+    ort_drop(r,outputs[0])
+    whisper_argmax(logits,s.count)
+}
+
+fn whisper_decode(r: Asr, samples: [f32], italian: bool) -> Vec<i32> needs { std.Unsafe, Ort } {
+    let features = whisper_features(samples)
+    let frames = features.len()/WHISPER_BINS
+    if frames > 2950 || features.len()%WHISPER_BINS != 0 { return [-1] }
+    let limit = whisper_limit(frames)
+    if limit == 0 { return [] }
+    let cache: [u64; 4] = [0; 4]
+    defer ort_free(r,mut cache)
+    if !whisper_encode(r,move features,mut cache[2..4]) { return [-1] }
+    let shape: [i64; 4] = [r.layers,1,WHISPER_CONTEXT.to_i64(),r.hidden]
+    cache[0] = ort_zeros(r,shape)
+    cache[1] = ort_zeros(r,shape)
+    let s = whisper_prompt(italian)
+    for _ in 0..limit {
+        let id = whisper_step(r,mut cache,s)
+        if id < 0 { return [-1] }
+        if !s.accept(id) { break }
+    }
+    s.ids
+}
+
+test "Whisper appends zeros to each mel bin exactly once" {
+    let short = Vec.filled<f32>(80*3,-0.5)
+    short[3] = 0.75
+    let mel = whisper_pad(short)
+    assert mel.len() == 80*1003
+    assert mel[2] == -0.5 && mel[3] == 0.0 && mel[1002] == 0.0
+    assert mel[1003] == 0.75 && mel[79*1003+2] == -0.5
+    let long = Vec.filled<f32>(80*2950,1.0)
+    long[2950] = 2.0
+    let clipped = whisper_pad(long)
+    assert clipped.len() == 80*3000
+    assert clipped[2949] == 1.0 && clipped[2950] == 0.0 && clipped[2999] == 0.0
+    assert clipped[3000] == 2.0
+}
+
+test "Whisper prompt, cached positions, special tokens and EOT" {
+    let en = whisper_prompt(false)
+    let it = whisper_prompt(true)
+    assert en.input[0] == 50258 && en.input[1] == 50259
+    assert it.input[1] == 50274 && it.input[2] == 50359 && it.input[3] == 50363
+    assert en.count == 4 && en.offset == 0
+    assert !en.accept(50257) && en.ids.is_empty()
+    assert it.accept(220)
+    assert it.offset == 4 && it.count == 1 && it.input[0] == 220
+    assert it.accept(50362) && it.accept(50364)
+    assert it.offset == 6 && it.input[0] == 50364
+    assert it.accept(50256) && !it.accept(50257)
+    assert it.ids.len() == 2 && it.ids[0] == 220 && it.ids[1] == 50256
+}
+
+test "Whisper selects the first maximum in the last logit row" {
+    let logits = Vec.filled<f32>(4*WHISPER_VOCAB,-4.0)
+    logits[50257] = 99.0
+    let row = 3*WHISPER_VOCAB
+    logits[row+1] = -1.0
+    logits[row+10] = -1.0
+    assert whisper_argmax(logits,4) == 1
+    logits[row+51864] = 2.0
+    assert whisper_argmax(logits,4) == 51864
+    assert whisper_argmax(logits,1) == -1
+    assert whisper_argmax(logits[0..0],1) == -1
+}
+
+test "Whisper counts unpadded audio at six tokens per second" {
+    assert whisper_limit(16) == 0 && whisper_limit(17) == 1
+    assert whisper_limit(100) == 6 && whisper_limit(2500) == 150
+    assert whisper_limit(2950) == 177
+    assert whisper_limit(4000) == 224
+}

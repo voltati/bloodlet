@@ -1,0 +1,80 @@
+namespace blood_asr
+
+test "packed real FFT agrees with direct DFT including DC and Nyquist" {
+    let sizes: [u64; 2] = [400,512]
+    for n in sizes {
+        let frame: [f32; 512] = [0.0; 512]
+        for i in 0..400 {
+            frame[i] = ((i*i+17*i+31)%131).to_f32()/64.0-1.0
+        }
+        let plan = fft_plan(n)
+        let scratch = Vec.filled<FftPoint>(n/2,FftPoint { re:0.0, im:0.0 })
+        let power: [f32; 257] = [0.0; 257]
+        fft_power(plan,frame,mut scratch,mut power)
+        for k in 0..=n/2 {
+            let re: f64 = 0.0
+            let im: f64 = 0.0
+            for j in 0..n {
+                let angle = std.f64.TAU*(k*j).to_f64()/n.to_f64()
+                re += frame[j].to_f64()*std.f64.cos(angle)
+                im -= frame[j].to_f64()*std.f64.sin(angle)
+            }
+            let expected = re*re+im*im
+            assert std.f64.abs(power[k].to_f64()-expected) < 0.00002*(1.0+expected)
+        }
+    }
+}
+
+test "Kaldi rounds at half a hop and repeats both boundary samples" {
+    let pcm: [f32; 240] = [0.0; 240]
+    for i in 0..pcm.len() { pcm[i] = i.to_f32() }
+    let frame: [f32; 400] = [0.0; 400]
+    let window: [f32; 400] = [1.0; 400]
+    mel_frame(pcm,0,window,0.0,mut frame)
+    assert frame[0] == 119.0 && frame[119] == 0.0 && frame[120] == 0.0
+    assert frame[359] == 239.0 && frame[360] == 239.0 && frame[399] == 200.0
+    assert nemo_features(pcm[0..79],128).is_empty()
+    assert whisper_features(pcm[0..0]).is_empty()
+    assert nemo_features(pcm[0..80],128).len() == 128
+    assert nemo_features(pcm[0..239],128).len() == 128
+    assert nemo_features(pcm,128).len() == 2*128
+}
+
+test "silence stays finite without any extra tail frames" {
+    let pcm: [f32; 1600] = [0.0; 1600]
+    let p = nemo_features(pcm,128)
+    assert p.len() == 10*128
+    for value in p { assert value == 0.0 }
+    let w = whisper_features(pcm)
+    assert w.len() == 80*10
+    for value in w { assert value == -1.5 }
+    assert nemo_features(pcm,80).len() == 10*80
+    assert nemo_features(pcm,81).is_empty()
+}
+
+test "Slaney filters and normalization match a double precision reference" {
+    // Seven frames: low energy near the NeMo log guard, silence, then
+    // high energy. Reference values use a direct f64 DFT and dense
+    // Slaney triangles, one bin per frame including both ends.
+    let pcm: [f32; 1120] = [0.0; 1120]
+    for i in 0..pcm.len() {
+        let x = ((i*i+37*i+9)%251).to_f32()-125.0
+        if i < 320 { pcm[i] = x/524288.0 }
+        if i >= 800 { pcm[i] = x/128.0 }
+    }
+    let p = nemo_features(pcm,128)
+    let n = nemo_features(pcm,80)
+    let w = whisper_features(pcm)
+    assert p.len() == 7*128 && n.len() == 7*80 && w.len() == 80*7
+    let bins: [u64; 7] = [0,4,20,31,52,71,79]
+    let expected_p: [f32; 7] = [-0.8308846,-0.8330786,-0.8573905,-0.8608176,1.0389973,1.2697836,1.2603718]
+    let expected_n: [f32; 7] = [-0.8307473,-0.8641734,-0.8626804,-0.8689259,0.9523688,1.2256081,1.2646710]
+    let expected_w: [f32; 7] = [-0.8661463,-0.8661463,-0.8661463,-0.8661463,0.6228251,0.9278492,1.0457003]
+    for t in 0..7 {
+        let b = bins[t]
+        let parakeet_bin = if t == 6 { 127 } else { b }
+        assert std.f32.abs(p[t*128+parakeet_bin]-expected_p[t]) < 0.00002
+        assert std.f32.abs(n[t*80+b]-expected_n[t]) < 0.00002
+        assert std.f32.abs(w[b*7+t]-expected_w[t]) < 0.00002
+    }
+}

@@ -1,0 +1,134 @@
+namespace blood_asr
+
+// Real FFTs of length 512 (Parakeet) and 400 (Whisper). Pack the even
+// samples as real and the odd samples as imaginary, so the complex FFT
+// only needs 256 or 200 points. Reuse the roots and permutation across
+// the utterance; all per-frame scratch space is local to the caller.
+@derive(Copy)
+struct FftPoint { re: f32, im: f32 }
+
+struct FftPlan {
+    order: Vec<u64>
+    roots: Vec<FftPoint>
+}
+
+fn fft_plan(n: u64) -> FftPlan {
+    let order = Vec.with_capacity<u64>(n/2)
+    for i in 0..n/2 {
+        // Reverse digits in the order of the butterflies: 5,5,2,2,2
+        // for Whisper, eight binary digits for Parakeet.
+        let digits = i
+        let size = n/2
+        let index: u64 = 0
+        while size > 1 {
+            let radix: u64 = if size%5 == 0 { 5 } else { 2 }
+            index = index*radix + digits%radix
+            digits = digits/radix
+            size = size/radix
+        }
+        order.push(2*index)
+    }
+    let roots = Vec.with_capacity<FftPoint>(n)
+    for i in 0..n {
+        let angle = -std.f64.TAU*i.to_f64()/n.to_f64()
+        roots.push(FftPoint { re:std.f64.cos(angle).to_f32(), im:std.f64.sin(angle).to_f32() })
+    }
+    FftPlan { order, roots }
+}
+
+@inline
+fn fft_mul(a: FftPoint, b: FftPoint) -> FftPoint {
+    FftPoint { re:a.re*b.re - a.im*b.im, im:a.im*b.re + a.re*b.im }
+}
+
+@inline
+fn fft_add(a: FftPoint, b: FftPoint) -> FftPoint {
+    FftPoint { re:a.re+b.re, im:a.im+b.im }
+}
+
+@inline
+fn fft_sub(a: FftPoint, b: FftPoint) -> FftPoint {
+    FftPoint { re:a.re-b.re, im:a.im-b.im }
+}
+
+// Combine five subtransforms, pairing conjugate roots of unity to
+// compute the outputs at k and 5-k together.
+fn fft_fives(mut x: [FftPoint], roots: [FftPoint], width: u64) {
+    let w1 = roots[roots.len()/5]
+    let w2 = roots[2*roots.len()/5]
+    let step = roots.len()/(5*width)
+    let base: u64 = 0
+    while base < x.len() {
+        for j in 0..width {
+            let i = base+j
+            let k = j*step
+            let a = x[i]
+            let b = fft_mul(x[i+width],roots[k])
+            let c = fft_mul(x[i+2*width],roots[2*k])
+            let d = fft_mul(x[i+3*width],roots[3*k])
+            let e = fft_mul(x[i+4*width],roots[4*k])
+            let p = fft_add(b,e)
+            let q = fft_add(c,d)
+            let r = fft_sub(b,e)
+            let s = fft_sub(c,d)
+            x[i] = fft_add(a,fft_add(p,q))
+            let u = FftPoint { re:a.re+w1.re*p.re+w2.re*q.re, im:a.im+w1.re*p.im+w2.re*q.im }
+            let v = FftPoint { re:-w1.im*r.im-w2.im*s.im, im:w1.im*r.re+w2.im*s.re }
+            x[i+width] = fft_add(u,v)
+            x[i+4*width] = fft_sub(u,v)
+            let y = FftPoint { re:a.re+w2.re*p.re+w1.re*q.re, im:a.im+w2.re*p.im+w1.re*q.im }
+            let z = FftPoint { re:-w2.im*r.im+w1.im*s.im, im:w2.im*r.re-w1.im*s.re }
+            x[i+2*width] = fft_add(y,z)
+            x[i+3*width] = fft_sub(y,z)
+        }
+        base = base+5*width
+    }
+}
+
+fn fft_power(plan: FftPlan, frame: [f32], mut x: [FftPoint], mut power: [f32]) {
+    let half = x.len()
+    let roots = plan.roots.view_of()
+    for i in 0..half {
+        let j = plan.order[i]
+        x[i] = FftPoint { re:frame[j], im:frame[j+1] }
+    }
+
+    let width: u64 = 1
+    if half == 200 {
+        fft_fives(mut x,roots,1)
+        fft_fives(mut x,roots,5)
+        width = 25
+    }
+    while width < half {
+        let step = half/width
+        let base: u64 = 0
+        while base < half {
+            for j in 0..width {
+                let i = base+j
+                let a = x[i]
+                let b = fft_mul(x[i+width],roots[j*step])
+                x[i] = fft_add(a,b)
+                x[i+width] = fft_sub(a,b)
+            }
+            base = base+2*width
+        }
+        width = width*2
+    }
+
+    // Unpack Z[k] and conj(Z[half-k]) to recover the two real spectra.
+    // We need only the squared magnitudes of their sum and difference.
+    let dc = x[0].re+x[0].im
+    let nyquist = x[0].re-x[0].im
+    power[0] = dc*dc
+    power[half] = nyquist*nyquist
+    for k in 1..=half/2 {
+        let a = x[k]
+        let b = x[half-k]
+        let even = FftPoint { re:a.re+b.re, im:a.im-b.im }
+        let odd = fft_mul(FftPoint { re:a.im+b.im, im:b.re-a.re },roots[k])
+        let sum = fft_add(even,odd)
+        let diff = fft_sub(even,odd)
+        power[k] = 0.25*(sum.re*sum.re+sum.im*sum.im)
+        power[half-k] = 0.25*(diff.re*diff.re+diff.im*diff.im)
+    }
+}

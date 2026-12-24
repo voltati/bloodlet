@@ -217,6 +217,8 @@ pub fn data(op: i32, arg: i32, time: i64, model: i32,
         if !import_plan(a,time,mut bytes) { return -1 }
     } else if op == 110 {
         bytes.push_str(model_english(a))
+    } else if op >= 111 && op <= 119 {
+        if !storage_request(op,arg,time,model,a,b,mut bytes) { return -1 }
     } else if op == 100 || op == 101 {
         bytes.push_str(host_label(op,arg,time,a))
     } else if op == 70 {

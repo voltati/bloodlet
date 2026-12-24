@@ -21,43 +21,32 @@ internal class ThemePreview(private val app:Goccia):View(app) {
     private val renderer=CanvasHost(app)
     private val state=FloatArray(6900)
     private val commands=FloatArray(12000)
+    private val frame=FloatArray(7)
     private var start=0L
-    private var mini=false
     private lateinit var skin:Skin
     fun setSkin(value:Skin, floating:Boolean, restart:Boolean=true) {
-        mini=floating
         skin=value
-        if(restart) {
-            start=SystemClock.uptimeMillis()
-            state.fill(0f)
-            state[3]=mini.bit
-        }
         skin.configure(state)
-        if(restart) {
-            Core.call(-1,state,Core.empty)
-            if(mini) { state[14]=0f; Core.call(-9,state,Core.empty) }
-        }
+        state[3]=floating.bit; frame[0]=restart.bit
+        if(Core.call(-72,state,frame)==1) start=SystemClock.uptimeMillis()
         invalidate()
     }
     override fun onDraw(canvas:Canvas) {
-        val d=resources.displayMetrics.density
-        val moving=ValueAnimator.areAnimatorsEnabled()
-        state[109]=(drawingTime-start).coerceAtLeast(0).toFloat()
-        state[8]=moving.bit
-        if(Core.call(-50,state,Core.empty)==1) {
-            setSkin(skin,mini)
+        val now=drawingTime
+        frame[0]=width.toFloat(); frame[1]=height.toFloat(); frame[2]=resources.displayMetrics.density
+        frame[3]=(now-start).toFloat(); frame[4]=(now%60000).toFloat()
+        frame[5]=ValueAnimator.areAnimatorsEnabled().bit; frame[6]=isShown.bit
+        when(Core.call(-73,state,frame)) {
+            -1 -> return
+            1 -> start=SystemClock.uptimeMillis()
         }
-        state[4]=if(mini) 280f else width/d
-        state[5]=if(mini) 68f else height/d
-        state[6]=(drawingTime%60000).toFloat()
-        state[8]=moving.bit
         canvas.save()
-        canvas.translate((width-state[4]*d)/2,(height-state[5]*d)/2)
-        canvas.clipRect(0f,0f,state[4]*d,state[5]*d)
+        canvas.translate(frame[0],frame[1])
+        canvas.clipRect(0f,0f,frame[2],frame[3])
         check(Core.call(-2,state,commands)>0)
         renderer.draw(canvas,commands,skin,state)
         canvas.restore()
-        if(moving && isShown) postInvalidateOnAnimation()
+        if(frame[4]==1f) postInvalidateOnAnimation()
     }
 }
 
@@ -69,8 +58,11 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
     private val panel=0xff1a1b22.toInt()
     private var dialog:Dialog?=null
     private lateinit var draft:ThemePack
-    private var index=0
-    private var floating=false
+    private val form=FloatArray(5)
+    private val index get()=form[0].toInt()
+    private val floating get()=form[1]==1f
+    private fun draftEvent(op:Int,value:Int=0)=
+        Core.call(-75,form,floatArrayOf(op.toFloat(),lib.items.size.toFloat(),value.toFloat()))
     private fun dp(value:Int)=(value*density).roundToInt()
     private fun background(rgb:Int,round:Int)=GradientDrawable().apply {
         setColor(rgb); cornerRadius=dp(round).toFloat()
@@ -129,11 +121,13 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
         picker.show()
     }
     private fun apply(pack:ThemePack,at:Int) {
-        if(at==lib.items.size) {
-            if(at>=24) return message(activity.ui("Limite di 24 temi. Rimuovi prima un tema."))
-            lib.items.add(pack)
-        } else lib.items[at]=pack
-        lib.select(at)
+        when(lib.command(2,at)) {
+            1 -> lib.items[at]=pack
+            2 -> lib.items.add(pack)
+            0 -> return message(activity.ui("Limite di 24 temi. Rimuovi prima un tema."))
+            else -> return
+        }
+        lib.save()
         dialog?.dismiss()
         app.refresh()
     }
@@ -142,12 +136,13 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
         val editLabel=activity.ui("Modifica")
         for((i,pack) in lib.items.withIndex()) {
             val r=row()
-            val label=if(pack===lib.current) "✓  ${pack.name}" else pack.name
-            r.text(label,15,if(pack===lib.current) Color.WHITE else muted) {
+            val active=i==lib.selected
+            val label=if(active) "✓  ${pack.name}" else pack.name
+            r.text(label,15,if(active) Color.WHITE else muted) {
                 lib.select(i); dialog?.dismiss(); app.refresh()
             }.apply {
                 (layoutParams as LinearLayout.LayoutParams).weight=2.2f
-                isSelected=pack===lib.current
+                isSelected=active
                 if(isSelected) background=background(0xff4b2834.toInt(),16)
             }
             r.text(editLabel,14) { edit(pack,i) }
@@ -168,9 +163,8 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
         }
     }
     private fun edit(pack:ThemePack,at:Int) {
-        index=at
+        if(draftEvent(0,at)!=1) return
         draft=pack
-        floating=false
         editor()
     }
     private fun change(action:Int,value:Int=0,text:String="",after:()->Unit=::editor) {
@@ -185,7 +179,7 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
         val controls=skin.controls
         val preview=ThemePreview(app)
         fun update()=preview.setSkin(current(),floating,false)
-        show(if(index==lib.items.size) "Nuovo tema" else "Modifica tema",::library) {
+        show(if(form[2]==0f) "Nuovo tema" else "Modifica tema",::library) {
             val actions=row()
             actions.text(draft.name+"  ✎",15) { rename() }.apply {
                 (layoutParams as LinearLayout.LayoutParams).weight=2f
@@ -194,15 +188,15 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
                 .background=background(0xffebeef8.toInt(),18)
             val tabs=row()
             for(i in 0..1) {
-                val active=floating==(i==1)
+                val active=form[1]==i.toFloat()
                 tabs.text(activity.ui(if(i==0) "Nell’app" else "Nelle altre app"),14,if(active) Color.WHITE else muted) {
-                    if(!active) { floating=!floating; editor() }
+                    if(draftEvent(1,i)==1) editor()
                 }.apply {
                     isSelected=active
                     if(active) background=background(0xff353846.toInt(),16)
                 }
             }
-            addView(preview,-1,dp(if(floating) 112 else 188))
+            addView(preview,-1,dp(form[4].toInt()))
             preview.setSkin(skin,floating)
             text(activity.ui("Anteprima automatica · microfono spento"),13,muted,500,24).gravity=Gravity.CENTER
             val tools=row()
@@ -212,7 +206,7 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
                 AlertDialog.Builder(activity).setTitle(label)
                     .setItems(names.map { activity.ui(it) }.toTypedArray()) { _,i->select(i) }.show()
             }
-            val menus=Core.process(72,skin.json,arg=if(floating) 1 else 0).split('\u0000')
+            val menus=Core.process(72,skin.json,arg=form[1].toInt()).split('\u0000')
             val names=menus[0].split('|')
             val material=activity.ui("Materiale")
             text("   $material   ·   ${activity.ui(names[skin.material])}") {
@@ -223,14 +217,14 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
                 choice(animation,menus[1].split('|')) { change(4,it) }
             }
             val colors=row()
-            for(i in 0..6) {
+            for(i in 0 until themeLimits[0].toInt()) {
                 colors.text("●",26,controls[i].toInt() or Color.BLACK) { change(5,i,after=::update) }.background=null
             }
             val easing=themeLabels[3].split('|')
             text("   ${activity.ui("Curva")}   ·   ${activity.ui(easing[skin.curve])}") {
                 choice(activity.ui("Apertura e chiusura"),easing) { change(6,it) }
             }
-            val titles=menus[2].split('|').map { if(it.isEmpty()) it else activity.ui(it) }
+            val titles=menus[2].split('|').map { activity.ui(it) }
             for((i,selected) in menus[5].split('|').withIndex()) {
                 text("   ${titles[4+i]}   ·   ${activity.ui(selected)}") {
                     choice(titles[4+i],menus[6+i].split('|')) { change(24+i,it) }
@@ -238,17 +232,19 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
             }
             text("   ${activity.ui("Sfondo")}   ·   ${activity.ui(menus[3])}") { change(7) }
             for((i,title) in titles.withIndex()) {
-                val p=20+5*i
                 if(title.isEmpty()) continue
                 val label=text("",14,muted,550,28)
+                val control=floatArrayOf(i.toFloat(),-1f,0f,0f,0f)
                 fun display(progress:Int) {
-                    val unit=if(controls[p+3]==1f) " ms" else "%"
-                    label.text="$title   ·   ${controls[p].toInt()+progress}$unit"
+                    control[1]=progress.toFloat()
+                    val value=Core.call(-76,controls,control)
+                    val unit=if(control[3]==1f) " ms" else "%"
+                    label.text="$title   ·   $value$unit"
                 }
                 val slider=SeekBar(activity)
-                slider.max=controls[p+1].toInt()
-                slider.progress=controls[p+2].toInt()
-                display(slider.progress)
+                display(-1)
+                slider.max=control[2].toInt()
+                slider.progress=control[1].toInt()
                 slider.contentDescription=title
                 slider.progressTintList=ColorStateList.valueOf(skin.controlColor)
                 slider.thumbTintList=ColorStateList.valueOf(skin.controlColor)
@@ -256,7 +252,7 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
                     override fun onProgressChanged(view:SeekBar,progress:Int,user:Boolean) {
                         if(!user) return
                         display(progress)
-                        change(8+i,progress,after=::update)
+                        change(control[4].toInt(),progress,after=::update)
                     }
                     override fun onStartTrackingTouch(view:SeekBar) {}
                     override fun onStopTrackingTouch(view:SeekBar) {}
@@ -265,17 +261,18 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
             }
             text("   "+activity.ui(menus[4])) { change(2) { message(activity.ui("Configurazione copiata nella bozza")) } }
             text("   "+activity.ui("Salva modifiche"),16) { apply(draft,index) }
-            if(index<lib.items.size) {
+            if(form[2]==1f) {
                 text("   "+activity.ui("Duplica tema")) {
-                    change(1) { index=lib.items.size; editor() }
+                    change(1) { if(draftEvent(2)==1) editor() }
                 }
-                if(lib.items.size>1) text("   "+activity.ui("Rimuovi tema"),15,0xffff8395.toInt()) {
+                if(form[3]==1f) text("   "+activity.ui("Rimuovi tema"),15,0xffff8395.toInt()) {
                     AlertDialog.Builder(activity).setMessage("${activity.ui("Rimuovere")} ${lib.items[index].name}?")
                         .setNegativeButton(activity.ui("Annulla"),null).setPositiveButton(activity.ui("Rimuovi")) { _,_->
-                            val old=lib.current
-                            lib.items.removeAt(index)
-                            lib.select(lib.items.indexOf(old).coerceAtLeast(0))
-                            app.refresh(); library()
+                            if(lib.command(3,index)==1) {
+                                lib.items.removeAt(index)
+                                lib.save()
+                                app.refresh(); library()
+                            }
                         }.show()
                 }
             }
@@ -283,7 +280,7 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
     }
     private fun rename() {
         val field=EditText(activity).apply {
-            setSingleLine(); filters=arrayOf(InputFilter.LengthFilter(36))
+            setSingleLine(); filters=arrayOf(InputFilter.LengthFilter(themeLimits[2].toInt()))
             setText(draft.name)
         }
         AlertDialog.Builder(activity).setTitle(activity.ui("Nome del tema")).setView(field)
@@ -295,7 +292,7 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
         val field=EditText(activity).apply {
             typeface=Typeface.MONOSPACE; textSize=13f
             setText(Core.process(70,draft.json))
-            setHorizontallyScrolling(true); maxLines=22
+            setHorizontallyScrolling(true); maxLines=themeLimits[3].toInt()
         }
         val window=AlertDialog.Builder(activity).setTitle(activity.ui("Codice del tema")).setView(field)
             .setNegativeButton(activity.ui("Annulla"),null).setPositiveButton(activity.ui("Anteprima"),null).show()
@@ -305,7 +302,7 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
     }
     private fun validate(text:String,success:(ThemePack)->Unit) {
         val pack=runCatching { ThemePack.parse(text) }.getOrElse {
-            message(activity.ui("Tema non valido")+": "+it.detail().take(100)); return
+            message(activity.ui("Tema non valido")+": "+it.detail().take(themeLimits[4].toInt())); return
         }
         success(pack)
     }
@@ -319,7 +316,7 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
     }
     fun open(intent:Intent) {
         val uri=intent.data ?: return
-        if(intent.action==Intent.ACTION_VIEW && uri.scheme=="content" && app.s[10]==0f) {
+        if(Core.call(-78,app.s,floatArrayOf((intent.action==Intent.ACTION_VIEW).bit,(uri.scheme=="content").bit))==1) {
             fileResult(IMPORT,uri)
         }
     }
@@ -349,7 +346,7 @@ internal class ThemeEditor(private val activity:Activity,private val app:Goccia)
             }
             app.main.post {
                 if(activity.isDestroyed || activity.isFinishing) return@post
-                result.onFailure { message(activity.ui("File non disponibile")+": "+it.detail().take(80)) }
+                result.onFailure { message(activity.ui("File non disponibile")+": "+it.detail().take(themeLimits[5].toInt())) }
                     .onSuccess { data->
                         if(data==null) message(activity.ui("Tema esportato"))
                         else validate(data) { edit(it,lib.items.size) }

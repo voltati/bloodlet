@@ -1,0 +1,121 @@
+namespace blood_asr
+
+// Keep the bytes inline: even Tiny's longest decoded piece is only 33 bytes.
+// The table owns its data and doesn't keep the input file alive.
+@repr(C)
+@derive(Copy)
+struct AsrToken {
+    size: u8
+    bytes: [u8; 47]
+}
+
+const TOKEN_UNSET: u8 = 255
+const WHISPER_TEXT_COUNT: u64 = 50257
+
+fn sentence_piece(piece: [u8], mut dst: [u8]) -> u64 fails { std.Malformed } {
+    if piece.len() > dst.len() { fail std.Malformed { at:0 } }
+    std.bytes.validate_utf8(piece)?
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < piece.len() {
+        if piece[i] < 32 || piece[i] == 127 { fail std.Malformed { at:i } }
+        if piece[i..].starts_with("▁") {
+            dst[n] = ' '
+            i += 3
+        } else {
+            dst[n] = piece[i]
+            i += 1
+        }
+        n += 1
+    }
+    if piece.eq("<unk>") || piece.eq("<pad>") || piece.eq("<blk>") ||
+       (piece.starts_with("<|") && piece.ends_with("|>")) { return 0 }
+    n
+}
+
+fn read_asr_tokens(data: [u8], whisper: bool, count: u64) -> Vec<AsrToken> fails { std.Malformed, std.Overflow } {
+    // Both models have dense IDs. Allocate by the model's size, never a file ID.
+    let table = Vec.filled(count,AsrToken { size:TOKEN_UNSET, bytes:[0;47] })
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at < data.len() {
+        let start = at
+        let end = std.bytes.next_line(data,mut at)
+        let line = data[start..end]
+        let sep = line.find_byte2(0,line.len(),' ','\t')
+        if sep == 0 || sep == line.len() { return [] }
+        let piece = line[..sep]
+        let number = line[sep+1..].trim_ascii()
+        let pos: u64 = 0
+        let id = std.bytes.parse_u64(number,10,mut pos)?
+        if pos != number.len() || id >= count || table[id].size != TOKEN_UNSET { return [] }
+
+        if whisper {
+            // ID 220 is a real space after the first step. The final bare '='
+            // encodes an empty piece, not EOT (which is outside this table).
+            if id == 220 && !piece.eq("IA==") { return [] }
+            if id == WHISPER_TEXT_COUNT-1 {
+                if !piece.eq("=") { return [] }
+                table[id].size = 0
+            } else {
+                let n = std.enc.base64_decode_into(piece,.Standard,mut table[id].bytes)?
+                table[id].size = n.to_u8()
+            }
+        } else {
+            if piece.eq("<blk>") != (id == count-1) { return [] }
+            let n = sentence_piece(piece,mut table[id].bytes)?
+            table[id].size = n.to_u8()
+        }
+        seen += 1
+    }
+    if seen != count { return [] }
+    table
+}
+
+// The graph's vocabulary includes Whisper controls or the final NeMo blank.
+// Check it before any size arithmetic or allocation. Reject partial tables.
+fn model_tokens(data: [u8], whisper: bool, vocab: u64) -> Vec<AsrToken> {
+    if whisper {
+        if vocab != 51865 { return [] }
+    } else if vocab < 2 || vocab > 131073 { return [] }
+    let count = if whisper { WHISPER_TEXT_COUNT } else { vocab }
+    if data.len() < count*3 || data.len() > count*80 { return [] }
+    try { read_asr_tokens(data,whisper,count)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => []
+    }
+}
+
+fn asr_text(tokens: [AsrToken], ids: [i32]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(ids.len()*6)
+    for id in ids {
+        if id < 0 || id.to_u64() >= tokens.len() { continue }
+        let token = tokens[id.to_u64()]
+        if token.size.to_u64() > token.bytes.len() { continue }
+        out.push_bytes(token.bytes[..token.size.to_u64()])
+    }
+
+    // Whisper may split a scalar between several IDs. Validate after joining,
+    // compacting in place so a broken sequence cannot erase adjacent text.
+    let read: u64 = 0
+    let written: u64 = 0
+    let space = false
+    while read < out.len() {
+        let ch = try { std.bytes.decode_utf8_at(out,read)? } catch {
+            std.Malformed { .. } => { read += 1; continue }
+        }
+        if std.text.is_whitespace(ch.c) {
+            space = written != 0
+        } else if ch.c >= 32 && (ch.c < 127 || ch.c > 159) {
+            if space {
+                out[written] = ' '
+                written += 1
+                space = false
+            }
+            for i in 0..ch.len { out[written+i] = out[read+i] }
+            written += ch.len
+        }
+        read += ch.len
+    }
+    out.truncate(written)
+    out
+}

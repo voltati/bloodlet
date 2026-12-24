@@ -1,0 +1,261 @@
+namespace goccia_audio
+
+test "PCM conversion is exact for every signed sample and excludes the silent band" {
+    let pcm = Vec.from_fn<i16>(65536) { i => (i.to_i32()-32768).to_i16() }
+    let out = Vec.filled<f32>(65536,2.0)
+    assert process_pcm(pcm,0,65536,-1,mut out) == 65536.0-197.0
+    for i in 0..pcm.len() {
+        assert out[i]*32768.0 == i.to_f32()-32768.0
+    }
+    assert process_pcm(pcm,32768-98,197,-1,mut out[0..197]) == 0.0
+    assert process_pcm(pcm,32768-99,199,-1,mut out[0..199]) == 2.0
+
+    let low: [i16; 5] = [-99,-98,98,99,0]
+    let empty: Vec<f32> = []
+    let rms = std.f64.sqrt(2.0*(99.0*99.0+98.0*98.0)/5.0)/4200.0
+    assert std.f32.abs(process_pcm(low,0,5,0,mut empty)-rms.to_f32()) < 0.000001
+}
+
+// Keep the first pause and one period of the ramp in memory. An extra block
+// lets a 480-sample read straddle the end of the period without wrapping.
+priv fn recording_offset(i: u64) -> u64 {
+    let tail = 20*RATE+800
+    if i < tail { return i }
+    tail+(i-tail)%65536
+}
+
+priv fn matches_recording(pcm: [i16], start: u64, segment: [i16]) -> bool {
+    let i: u64 = 0
+    while i < segment.len() {
+        let at = recording_offset(start+i)
+        let count = std.num.min(pcm.len()-at,segment.len()-i)
+        let j: u64 = 0
+        while j < count {
+            if segment[i+j] != pcm[at+j] { return false }
+            j += 1
+        }
+        i += count
+    }
+    true
+}
+
+test "two minutes of 480-sample blocks preserve every sample across growth and quiet cuts" {
+    provide { std.mem.Arena } {
+        let pcm = std.slice.new<i16>(20*RATE+800+65536+480,0)
+        for i in 0..pcm.len() { pcm[i] = (i*4837).to_i16() }
+        for i in (20*RATE-800)..(20*RATE+800) { pcm[i] = 0 }
+        let c: [f32; 16] = [0.0; 16]
+        let empty: Vec<f32> = []
+        assert call(INIT_CAPTURE,mut c,mut empty) == 0
+        assert c[11] == 16000.0 && c[15] == 1920000.0
+        assert c[12] == (18*RATE-800).to_f32() && c[13] == (6*RATE+1600).to_f32() && c[14] == 800.0
+        let pause_at = process_pcm(pcm,c[12].to_i32(),c[13].to_i32(),c[14].to_i32(),mut empty)
+        assert pause_at == (20*RATE).to_f32()-c[12]
+
+        let samples = std.slice.new<i16>(c[10].to_u64(),0)
+        // Absolute cuts from summing |PCM| in each 1600-sample window,
+        // centred every 800 samples from 18 through 24 s of each segment.
+        let cuts: [u64; 5] = [320000,652800,1022400,1321600,1621600]
+        let emitted: u64 = 0
+        let start: u64 = 0
+        for i in 0..(120*RATE/480) {
+            let end = (i+1)*480
+            let at = recording_offset(end-480)
+            assert c[NEXT_READ] == 480.0
+            let size = c[STORAGE].to_u64()
+            let cut = block(mut c,pcm[at..at+480],mut samples[0..size])
+            if cut == -2 {
+                assert c[STORAGE] > size.to_f32() && c[TOTAL] == (end-480).to_f32()
+                let grown = c[STORAGE].to_u64()
+                cut = block(mut c,pcm[at..at+480],mut samples[0..grown])
+            }
+            assert c[TOTAL] == end.to_f32()
+            if end-start <= 25*RATE {
+                assert cut == 0
+                continue
+            }
+            let next = cuts[emitted]
+            assert cut == (next-start).to_i32()
+            assert matches_recording(pcm,start,samples[0..next-start])
+            assert c[EXTRA] == (end-start).to_f32() && c[USED] == (end-next).to_f32()
+            std.slice.copy_within(mut samples,0,next-start,end-next)
+            start = next
+            emitted += 1
+        }
+        assert emitted == cuts.len() && c[NEXT_READ] == 0.0
+        let tail = call(END_CAPTURE,mut c,mut empty)
+        assert tail == (120*RATE-start).to_i32()
+        assert matches_recording(pcm,start,samples[0..tail.to_u64()])
+    }
+}
+
+test "silent capture discards tails below 250 ms and splits after 25 seconds" {
+    provide { std.mem.Arena } {
+        // Total samples, cut on the last block, tail on finish.
+        let cases: [(u64,i32,i32); 4] = [
+            (3999,0,0),(4000,0,4000),(400000,0,400000),(400001,288000,112001)
+        ]
+        let empty: Vec<f32> = []
+        let silence: [i16; 16000] = [0; 16000]
+        let samples = std.slice.new<i16>(CAPACITY,0)
+        let c: [f32; 16] = [0.0; 16]
+        assert call(INIT_CAPTURE,mut c,mut empty) == 0
+        for item in cases {
+            let remaining = item.0-c[TOTAL].to_u64()
+            while remaining > 0 {
+                let count = std.num.min(remaining,RATE)
+                let cut = block(mut c,silence[0..count],mut samples)
+                remaining -= count
+                assert cut == (if remaining == 0 { item.1 } else { 0 })
+            }
+            let snapshot = c
+            assert call(END_CAPTURE,mut snapshot,mut empty) == item.2
+        }
+    }
+}
+
+priv fn core_text(out: [u8], n: i32) -> str needs { std.r#test.Asserts } fails { std.Malformed } {
+    assert n >= 0
+    std.text.from_utf8_slice(out[0..n.to_u64()])?
+}
+
+test "journal insert and indexed deletion preserve the displayed UTF-8 columns on reload" {
+    let out: [u8; 512] = [0; 512]
+    let empty: Vec<u8> = []
+    let old = r#"[{"model":"tiny","date":512,"text":"Prova \"Ciao\"\n⚽"}]"#
+    let n = data(1,0,1709164800000,1,std.bytes.of_str(old),std.bytes.of_str("Caffè e tè"),mut out)
+    let rows = core_text(out,n)?.split("\0")
+    assert rows.len() == 8
+    assert rows[1] == "Caffè e tè" && rows[2] == "Whisper Tiny" && rows[3] == "1709164800000"
+    assert rows[4] == "Prova \"Ciao\"\n⚽" && rows[5] == "tiny" && rows[6] == "512"
+    n = data(4,3600000,std.num.parse_i64(rows[3])?,0,empty,empty,mut out)
+    assert core_text(out,n)? == "29 feb · 01:00"
+    n = data(2,1,0,0,std.bytes.of_str(rows[0]),empty,mut out)
+    let reduced = std.bytes.of_str(core_text(out,n)?.split("\0")[0])
+    n = data(0,0,0,0,reduced,empty,mut out)
+    assert core_text(out,n)? == "\0Caffè e tè\0Whisper Tiny\01709164800000\0"
+    n = data(3,0,0,0,reduced,empty,mut out)
+    assert core_text(out,n)? == "[]\0"
+}
+
+test "journal keeps the latest 50 entries and clears corrupt data only on explicit request" {
+    let out: [u8; 8192] = [0; 8192]
+    let empty: Vec<u8> = []
+    let initial: Vec<Note> = []
+    for i in 0..49 {
+        initial.push(Note { text:"Test ${48-i}",date:(48-i).to_i64(),model:"Parakeet v3" })
+    }
+    let bytes = std.bytes.Bytes.new()
+    save_archive(initial,mut bytes)
+    let archive = std.bytes.Bytes.into_vec(move bytes)
+    for i in 49..55 {
+        let n = data(1,0,i.to_i64(),0,archive,std.bytes.of_str("Test ${i}"),mut out)
+        archive = std.bytes.of_str(core_text(out,n)?.split("\0")[0])
+    }
+    let n = data(0,0,0,0,archive,empty,mut out)
+    let notes = core_text(out,n)?.split("\0")
+    assert notes.len() == 152
+    for i in 0..50 {
+        assert notes[1+3*i] == "Test ${54-i}"
+        assert notes[3+3*i] == "${54-i}"
+    }
+    let broken = std.bytes.of_str("[")
+    assert data(1,0,0,0,broken,std.bytes.of_str("Prova"),mut out) == -1
+    n = data(3,0,0,0,broken,empty,mut out)
+    assert core_text(out,n)? == "[]\0"
+}
+
+test "unaccented search preserves the app label and follows package selection changes" {
+    let out: [u8; 256] = [0; 256]
+    let empty: Vec<u8> = []
+    let id = std.bytes.of_str("app.two")
+    let n = data(11,0,0,0,std.bytes.of_str("Alpha\0app.one\0Città\0app.two"),empty,mut out)
+    let apps = std.bytes.of_str(core_text(out,n)?)
+    n = data(12,1,0,0,empty,id,mut out)
+    let selected = core_text(out,n)?
+    n = data(5,0,0,0,apps,std.bytes.of_str("citta\0${selected}"),mut out)
+    assert core_text(out,n)? == "app.two\0Città\01\0"
+    assert data(12,1,0,0,std.bytes.of_str(selected),id,mut out) == 0
+    n = data(5,0,0,0,apps,std.bytes.of_str("citta"),mut out)
+    assert core_text(out,n)? == "app.two\0Città\00\0"
+}
+
+test "segment joining respects apostrophes, punctuation and silent segments" {
+    let out: [u8; 64] = [0; 64]
+    let empty: Vec<u8> = []
+    let parts = std.bytes.of_str("L’\0acqua\0, grazie.\0  \0A presto\0!")
+    let n = data(6,0,0,0,parts,empty,mut out)
+    assert core_text(out,n)? == "L’acqua, grazie. A presto!"
+}
+
+test "carousel frames settle at full size after each style change including wraparound" {
+    let s: [f32; 6900] = [0.0; 6900]
+    let out: [f32; 12000] = [0.0; 12000]
+    s[W] = 390.0
+    s[H] = 240.0
+    s[MOVING] = 1.0
+    assert call(INIT_BUTTON,mut s,mut out) == 0
+    assert call(PAINT_BUTTON,mut s,mut out) > 0
+    for i in 1..=4 {
+        s[ART] = (i%4).to_f32()
+        assert call(PAINT_BUTTON,mut s,mut out) > 0
+        assert s[SWIPE] > 0.0 && s[PREVIEW_SIZE] < 1.0
+        // Only the first and last frame need the built-in meshes.
+        s[CUSTOM] = 1.0
+        for frame in 0..60 {
+            s[TIME] += 16.0
+            if frame == 59 { s[CUSTOM] = 0.0 }
+            assert call(PAINT_BUTTON,mut s,mut out) > 0
+        }
+        assert s[SWIPE] == 0.0 && s[PREVIEW_SIZE] == 1.0
+    }
+}
+
+test "every page emits finite commands and traversable widgets after paragraph reflow" {
+    let s: [f32; 160] = [0.0; 160]
+    let out: [f32; 32768] = [0.0; 32768]
+    s[NOTES] = 50.0
+    s[APPS] = 96.0
+    s[MODE] = 1.0
+    s[HEIGHT] = 700.0
+    s[DEVICE_SCALE] = 2.75
+    let widths: [f32; 4] = [320.0,395.0,820.0,1024.0]
+    for width in widths {
+        s[WIDTH] = width
+        s[FONT_SCALE] = if width == 320.0 { 2.0 } else { 1.0 }
+        for page in 0..=8 {
+            s[PAGE] = page.to_f32()
+            let n = call(DRAW_PAGE,mut s,mut out)
+            assert n >= 3 && n <= out.len().to_i32()
+            assert s[LAST_WIDGET] == n.to_f32() && s[FIRST_WIDGET] < s[LAST_WIDGET]
+            let p = s[FIRST_WIDGET].to_u64()
+            while p < n.to_u64() {
+                assert p+WIDGET_SIZE <= n.to_u64()
+                assert out[p] >= 11.0 && out[p] <= 16.0 && out[p+3] > 0.0
+                if out[p] == PARAGRAPH.to_f32() {
+                    s[MEASURED_WIDGET] = p.to_f32()
+                    s[MEASURED_HEIGHT] = out[p+4]+50.0
+                    assert call(REFLOW,mut s,mut out) == 1
+                    assert out[p+4] >= s[MEASURED_HEIGHT]
+                    assert call(REFLOW,mut s,mut out) == 0
+                }
+                let next = out[p+9].to_u64()
+                assert next >= p+WIDGET_SIZE
+                p = next
+            }
+            assert p == n.to_u64()
+            for i in 0..p { assert std.f32.is_finite(out[i]) }
+        }
+    }
+}
+
+test "built-in style navigation wraps and Blood ignores colour selection" {
+    let s: [f32; 64] = [0.0; 64]
+    let out: [f32; 256] = [0.0; 256]
+    assert call(20,mut s,mut out) == SAVE && s[STYLE] == 3.0
+    assert call(-100-111,mut s,mut out) == 5
+    for i in 0..5 { assert out[i] == "Blood".byte(i).to_f32() }
+    assert call(24,mut s,mut out) == IGNORE && s[COLOR] == 0.0
+    assert call(21,mut s,mut out) == SAVE && s[STYLE] == 0.0
+    assert call(24,mut s,mut out) == SAVE && s[COLOR] == 2.0
+}

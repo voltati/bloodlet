@@ -149,46 +149,45 @@ class LiquidButton(context:Context, private val mini:Boolean): View(context) {
     private val d=resources.displayMetrics.density
     private val data=FloatArray(6900)
     private val commands=FloatArray(12000)
-    private var skin=if(mini) app.themes.current.floating else app.themes.current.home
-    var style=DropStyle.entries[skin.art]
+    private lateinit var skin:Skin
+    var style:DropStyle
+        get()=DropStyle.entries[data[0].toInt()]
+        set(value) { data[0]=value.ordinal.toFloat() }
     var drag: ((Float,Float)->Unit)?=null
     var anchor=0f
     var collapsed:(()->Unit)?=null
     private var onHidden:(()->Unit)?=null
-    val expanded get()=data[15]>0f
+    val expansion get()=data[15]
     fun reveal(first:Boolean) {
-        if(!first && onHidden==null) return
+        data[32]=first.bit
+        if(Core.call(-83,data,Core.empty)!=1) return
         onHidden=null
         isEnabled=true
-        if(first) data[14]=0f
-        Core.call(-9,data,Core.empty)
         invalidate()
     }
     fun hide(finished:()->Unit) {
-        if(onHidden!=null) return
+        data[32]=-1f
+        if(Core.call(-83,data,Core.empty)!=1) return
         removeCallbacks(hold)
         isEnabled=false
         collapsed=null
         onHidden=finished
-        Core.call(-47,data,Core.empty)
         invalidate()
     }
     private val hold=Runnable { input(-7) }
     init {
         isClickable=true; isFocusable=true
-        data[0]=style.ordinal.toFloat(); data[1]=app.s[2]
-        skin.configure(data)
-        data[3]=if(mini) 1f else 0f
-        Core.call(-1,data,Core.empty)
-        sync()
+        data[3]=mini.bit
+        sync(-79)
     }
-    fun sync() {
+    fun sync()=sync(-80)
+    private fun sync(op:Int) {
         skin=if(mini) app.themes.current.floating else app.themes.current.home
         skin.configure(data)
-        data[62]=app.s[42]; data[63]=app.s[41]
-        style=DropStyle.entries[skin.art]
-        contentDescription=app.ui(Core.string(if(app.s[10]==0f && app.s[4]==1f) 16 else 5+app.s[10].toInt()))
-        isLongClickable=app.s[10]==1f
+        val label=Core.call(op,data,app.s)
+        check(label>=0)
+        contentDescription=app.ui(Core.string(label))
+        isLongClickable=data[32]==1f
         invalidate()
     }
     override fun onInitializeAccessibilityNodeInfo(info:AccessibilityNodeInfo) {
@@ -200,22 +199,23 @@ class LiquidButton(context:Context, private val mini:Boolean): View(context) {
         removeCallbacks(hold)
         onHidden=null
         collapsed=null
-        if(data[12]==1f) input(-6)
+        input(-6)
         super.onDetachedFromWindow()
     }
     private fun input(op:Int):Boolean {
         if(!isEnabled) return false
-        data[2]=app.s[10]; data[37]=app.s[4]
-        val action=Core.call(op,data,Core.empty)
+        data[32]=op.toFloat()
+        val action=Core.call(-81,data,app.s)
+        if(action==-1) return false
+        if(data[43]>0f) postDelayed(hold,data[43].toLong())
+        if(data[43]<0f) removeCallbacks(hold)
         when(action) {
-            -1 -> return false
             -2 -> drag?.invoke(data[41],data[42])
-            -3 -> { performHapticFeedback(4); app.s[22]=data[13]; app.refresh() }
+            -3 -> { performHapticFeedback(4); app.refresh() }
             -4 -> parent?.requestDisallowInterceptTouchEvent(true)
             in 1..100 -> {
-                if(op == -7) { parent?.requestDisallowInterceptTouchEvent(true); performHapticFeedback(0) }
+                if(data[32]==1f) { parent?.requestDisallowInterceptTouchEvent(true); performHapticFeedback(0) }
                 app.event(action)
-                if(app.s[10]!=1f) data[12]=0f
             }
         }
         invalidate()
@@ -225,26 +225,22 @@ class LiquidButton(context:Context, private val mini:Boolean): View(context) {
         if(e.actionMasked !in 0..3) return true
         data[33]=e.x/d; data[34]=e.y/d; data[35]=e.rawX/d; data[36]=e.rawY/d
         data[49]=(e.eventTime%60000).toFloat()
-        val handled=input(-3-e.actionMasked)
-        if(e.actionMasked==0 && data[43]>0) postDelayed(hold,data[43].toLong())
-        if(e.actionMasked==1 || e.actionMasked==3) removeCallbacks(hold)
-        return handled
+        return input(e.actionMasked)
     }
     override fun onDraw(canvas:Canvas) {
         val now=if(isAttachedToWindow) drawingTime else SystemClock.uptimeMillis()
-        data[0]=style.ordinal.toFloat(); data[1]=app.s[2]; data[2]=if(onHidden!=null) 0f else app.s[10]
+        data[2]=app.s[10]; data[32]=isShown.bit
         data[4]=width/d; data[5]=height/d; data[6]=(now%60000).toFloat()
-        data[8]=if(ValueAnimator.areAnimatorsEnabled()) 1f else 0f
+        data[8]=ValueAnimator.areAnimatorsEnabled().bit
         data[9]=app.amplitude; data[10]=anchor
-        check(Core.call(-2,data,commands)>0)
+        val callback=Core.call(-82,data,commands)
+        check(callback>=0)
         painter.draw(canvas,commands,skin,data)
-        if(onHidden!=null && data[14]==0f && data[58]==1f) {
-            post { onHidden?.invoke() }
-            return
+        when(callback) {
+            1 -> collapsed?.let { collapsed=null; post(it) }
+            2 -> post { onHidden?.invoke() }
         }
-        if(data[58]==1f) collapsed?.let { collapsed=null; post(it) }
-        if(isShown && data[31]>=0f) {
-            if(data[31]==0f) postInvalidateOnAnimation() else postInvalidateDelayed(data[31].toLong())
-        }
+        if(data[31]==0f) postInvalidateOnAnimation()
+        else if(data[31]>0f) postInvalidateDelayed(data[31].toLong())
     }
 }

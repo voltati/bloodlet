@@ -1,0 +1,56 @@
+namespace goccia_vector
+
+// For the x86_64 emulator, Blood 0.0.19 passes this record in an XMM
+// register with `move`. A borrowed parameter would pass a pointer.
+@repr(C) @derive(Copy)
+pub struct Bytes16 { lanes: simd<u8, 16> }
+
+// ADDP sums adjacent lanes modulo 256, first in a, then in b.
+@export("bench_pairwise")
+@overflow(wrap)
+pub fn pairwise(move a: Bytes16, move b: Bytes16) -> Bytes16 {
+    let x = std.simd.u8x16.to_array(a.lanes)
+    let y = std.simd.u8x16.to_array(b.lanes)
+    let sums: [u8; 16] = [0; 16]
+    for i in 0..8 {
+        sums[i] = x[2 * i] + x[2 * i + 1]
+        sums[8 + i] = y[2 * i] + y[2 * i + 1]
+    }
+    Bytes16 { lanes: std.simd.u8x16.from_array(sums) }
+}
+
+// TBL with one register zeroes lanes whose unsigned index exceeds 15.
+@export("bench_lookup")
+pub fn lookup(move table: Bytes16, move indices: Bytes16) -> Bytes16 {
+    Bytes16 { lanes: std.simd.u8x16.swizzle(table.lanes, indices.lanes) }
+}
+
+// --emit ir follows calls from a program entry. Keep both exports reachable.
+pub fn main() {
+    let a = Bytes16 { lanes: std.simd.u8x16.splat(1) }
+    let b = Bytes16 { lanes: std.simd.u8x16.splat(8) }
+    let result = lookup(pairwise(move a, move b), move b)
+    assert std.simd.u8x16.lane(result.lanes, 0) == 16
+}
+
+test "ADDP preserves pair order and wraps within each byte" {
+    let a = Bytes16 { lanes: std.simd.u8x16.from_array([255, 1, 0, 7, 3, 5, 6, 9, 8, 10, 4, 17, 16, 11, 12, 19]) }
+    let b = Bytes16 { lanes: std.simd.u8x16.from_array([200, 201, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 255, 255]) }
+    let sums = std.simd.u8x16.to_array(pairwise(move a, move b).lanes)
+    let expected: [u8; 16] = [0, 7, 8, 15, 18, 21, 27, 31, 145, 45, 49, 53, 57, 61, 65, 254]
+    for i in 0..16 { assert sums[i] == expected[i] }
+}
+
+test "TBL handles all 256 indices, including 16 and the high bit" {
+    let table = Bytes16 { lanes: std.simd.u8x16.from_array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) }
+    for block in 0..16 {
+        let indices: [u8; 16] = [0; 16]
+        for i in 0..16 { indices[i] = (16 * block + 15 - i).to_u8() }
+        let result = lookup(move table, Bytes16 { lanes: std.simd.u8x16.from_array(indices) })
+        let bytes = std.simd.u8x16.to_array(result.lanes)
+        for i in 0..16 {
+            let expected: u8 = if indices[i] < 16 { indices[i] + 1 } else { 0 }
+            assert bytes[i] == expected
+        }
+    }
+}

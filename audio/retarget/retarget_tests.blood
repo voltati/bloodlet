@@ -1,0 +1,148 @@
+namespace retarget
+
+test "response quoting preserves empty arguments, escapes and adjacent segments" {
+    let args = split_response(" \t'' \"\" one\\ two 'a\\b' pre\" due \"post\r\n\"x\\\"y\\\\z\\q\" #à \n")?
+    let expected: Vec<str> = ["", "", "one two", "a\\b", "pre due post", "x\"y\\z\\q", "#à"]
+    assert args == expected
+}
+
+test "unterminated quotes and trailing escapes are rejected" {
+    for bad in ["missing'", "\"incomplete", "unfinished\\"] {
+        assert (try split_response(bad)).is_err()
+    }
+}
+
+test "response files expand in place and preserve non-target paths" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("files.rsp", "'@inner file.rsp' '-Lmy libs'")?
+        std.sys.write_text("inner file.rsp", "--target=aarch64-unknown-linux-android28 \"a b.o\"")?
+        let args: Vec<str> = ["-O3"]
+        expand(mut args, "@files.rsp", 0)?
+        expand(mut args, "dir/--target=aarch64-unknown-linux-android28", 0)?
+        let expected: Vec<str> = ["-O3", "--target=x86_64-unknown-linux-android28", "a b.o",
+                                  "-Lmy libs", "dir/--target=aarch64-unknown-linux-android28"]
+        assert args == expected
+    }
+}
+
+test "response cycles fail before clang is invoked" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("loop.rsp", "@loop.rsp")?
+        let args = Vec.new<str>()
+        let failed = try {
+            expand(mut args, "@loop.rsp", 0)?
+            false
+        } catch {
+            Problem { message } => message.contains("loop.rsp"),
+            e => fail e,
+        }
+        assert failed
+    }
+}
+
+test "only complete ADDP and TBL1 symbols are rewritten" {
+    let add = "@llvm.aarch64.neon.addp.v16i8"
+    let tbl = "@llvm.aarch64.neon.tbl1.v16i8"
+    assert rewrite("$add $tbl, $add")? == "@bench_pairwise @bench_lookup, @bench_pairwise"
+    assert rewrite("aarch64.neon.addp.v16i8")? == "aarch64.neon.addp.v16i8"
+    for unknown in ["@llvm.aarch64.neon.tbl2.v16i8", "$add.extra", "${tbl}x"] {
+        assert (try rewrite("$add $unknown")).is_err()
+    }
+}
+
+// Keep the tests independent of the NDK. The mock records the actual argv
+// and reads the temporary input while the linker would still need it.
+priv layer Clang: std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.args[0] == "-S" {
+            let symbol = if cmd.args[4] == "bad.o" { "@llvm.aarch64.neon.unknown" } else { "@llvm.aarch64.neon.tbl1.v16i8" }
+            return std.sys.Output { status: .Code { code: 0 }, stdout: symbol, stderr: "" }
+        }
+        for arg in cmd.args {
+            if arg.ends_with(".ll") { std.sys.Fs.write("input", std.sys.Fs.read(arg)?)? }
+        }
+        std.sys.write_text("argv", std.text.join(cmd.args, "\n"))?
+        std.sys.Output { status: .Code { code: 37 }, stdout: "", stderr: "" }
+    }
+    ..
+}
+
+// MemFs has no absolute working directory, which TempDir requires.
+priv layer WorkDir: std.sys.Fs needs { std.sys.Fs } {
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        if path == "." { return "/work" }
+        std.sys.Fs.resolve(path)?
+    }
+    ..
+}
+
+test "plain compiler invocation only injects LTO and retargets the triple" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, Clang } {
+        std.sys.Env.Test.set("ANDROID_NDK_HOME", "/ndk")
+        std.sys.Env.Test.push_arg("--target=aarch64-unknown-linux-android28")
+        std.sys.Env.Test.push_arg("a b.o")
+        assert run()? == 37
+        assert std.sys.Fs.read_text("argv")? == "-flto=full\n--target=x86_64-unknown-linux-android28\na b.o"
+    }
+}
+
+test "a response file needs the compatibility asset only in the app directory" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, Clang } {
+        std.sys.Env.Test.set("ANDROID_NDK_HOME", "/ndk")
+        std.sys.Env.Test.push_arg("@bridge.rsp")
+        std.sys.write_text("bridge.rsp", "-shared 'bridge object.o'")?
+        assert run()? == 37
+        assert std.sys.Fs.read_text("argv")? == "-flto=full\n-shared\nbridge object.o"
+
+        std.sys.write_text("library.blood", "")?
+        let failed = try {
+            let _ = run()?
+            false
+        } catch {
+            Problem { message } => message.contains("BLOOD_VECTOR_COMPAT"),
+            e => fail e,
+        }
+        assert failed
+    }
+}
+
+test "app link redirects only matching inputs, preserves the cache and cleans up on nonzero exit" {
+    provide { std.sys.Env.Test, std.sys.MemFs, WorkDir, std.sys.Process.Test, Clang } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Env.Test.set("ANDROID_NDK_HOME", "/ndk")
+        std.sys.Env.Test.set("BLOOD_VECTOR_COMPAT", "/my libs/vector.a")
+        std.sys.Env.Test.push_arg("@files.rsp")
+        std.sys.Env.Test.push_arg("-shared")
+        std.sys.write_text("files.rsp", "ordinary.o 'cached object.o' -o out.o")?
+        std.sys.write_text("library.blood", "")?
+        std.sys.write_text("ordinary.o", "ordinary")?
+        std.sys.write_text("cached object.o", "aarch64.neon.")?
+        std.sys.write_text("out.o", "aarch64.neon.")?
+        assert run()? == 37
+        let args = std.sys.Fs.read_text("argv")?.lines()
+        assert args.slice(0, 4) == ["-O3", "-fPIC", "-flto=full", "ordinary.o"]
+        assert args[4].ends_with(".ll")
+        assert !std.sys.Fs.exists(args[4])?
+        assert args.slice(5, args.len()) == ["-o", "out.o", "-shared", "/my libs/vector.a"]
+        assert std.sys.Fs.read_text("input")? == "@bench_lookup"
+        assert std.sys.Fs.read_text("cached object.o")? == "aarch64.neon."
+    }
+}
+
+test "unsupported NEON after a compatible object aborts before link and removes scratch files" {
+    provide { std.sys.MemFs, WorkDir, std.sys.Process.Test, Clang } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.write_text("good.o", "aarch64.neon.")?
+        std.sys.write_text("bad.o", "aarch64.neon.")?
+        let failed = try {
+            let _ = link("clang", ["good.o", "bad.o"], "vector.o")?
+            false
+        } catch {
+            Problem { message } => message.contains("@llvm.aarch64.neon.unknown"),
+            e => fail e,
+        }
+        assert failed
+        assert !std.sys.Fs.exists("argv")?
+        assert std.sys.Fs.list("/work")?.is_empty()
+    }
+}

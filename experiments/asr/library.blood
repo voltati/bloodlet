@@ -1,0 +1,73 @@
+namespace blood_asr
+
+// Keep file I/O local to the shared library. One byte past the permitted
+// size distinguishes a truncated prefix from a complete vocabulary.
+fn token_file(path: str, limit: u64) -> Vec<u8> needs { Ort } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => { return [] } }
+        let file = Ort.file(name,c"rb")
+        if file == 0 { return [] }
+        let bytes = Vec.filled<u8>(limit+1,0)
+        let n = Ort.read_file(mut bytes,1,limit+1,file)
+        let error = Ort.file_error(file)
+        if Ort.close_file(file) != 0 || error != 0 || n > limit { return [] }
+        bytes.truncate(n)
+        bytes
+    }
+}
+
+fn cache_tokens(mut r: Asr, path: str) -> bool needs { std.Unsafe, Ort } {
+    let whisper = r.joiner == 0
+    let bytes = token_file(path,r.vocab*80)
+    let table = model_tokens(bytes,whisper,r.vocab)
+    let count = table.len()
+    if count == 0 { return false }
+    r.tokens = Ort.alloc(count,std.mem.size_of<AsrToken>())
+    if r.tokens == 0 { return false }
+    let cache = std.ffi.MutPtr.from_raw<AsrToken>(r.tokens)
+    for i in 0..count { cache.write_at(i,table[i]) }
+    r.token_size = count
+    true
+}
+
+// The caller must serialize recognition and close each successful handle
+// once, after its last use. Only plain values outlive this call.
+fn asr_open(tokens: str, encoder: str, decoder: str, joiner: str, threads: i32, italian: bool)
+        -> u64 needs { std.Unsafe, Ort } {
+    if tokens.is_empty() { return 0 }
+    let r = Asr.default()
+    r.italian = italian
+    if open_graphs(mut r,encoder,decoder,joiner,threads) && cache_tokens(mut r,tokens) {
+        let handle = Ort.alloc(1,std.mem.size_of<Asr>())
+        if handle != 0 {
+            std.ffi.MutPtr.from_raw<Asr>(handle).write(r)
+            return handle
+        }
+    }
+    ort_destroy(r)
+    0
+}
+
+fn asr_recognize(handle: u64, samples: [f32]) -> Option<str> needs { std.Unsafe, Ort } {
+    if handle == 0 || handle%8 != 0 || samples.is_empty() || samples.len() > 26*16000 { return .None }
+    let r = std.ffi.Ptr.from_raw<Asr>(handle).read()
+    let ids = if r.joiner == 0 { whisper_decode(r,samples,r.italian) } else { nemo_decode(r,samples) }
+    // A Blood slice cannot borrow a raw pointer. Gather only emitted
+    // pieces, keeping split UTF-8 bytes together for asr_text.
+    let cache = std.ffi.Ptr.from_raw<AsrToken>(r.tokens)
+    let pieces = Vec.with_capacity<AsrToken>(ids.len())
+    for i in 0..ids.len() {
+        let id = ids[i]
+        if id < 0 || id.to_u64() >= r.token_size { return .None }
+        pieces.push(cache.read_at(id.to_u64()))
+        ids[i] = i.to_i32()
+    }
+    let text = asr_text(pieces,ids)
+    .Some(std.text.from_utf8_lossy(text))
+}
+
+fn asr_close(handle: u64) needs { std.Unsafe, Ort } {
+    if handle == 0 || handle%8 != 0 { return }
+    ort_destroy(std.ffi.Ptr.from_raw<Asr>(handle).read())
+    Ort.free(handle)
+}

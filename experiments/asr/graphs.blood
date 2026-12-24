@@ -1,0 +1,128 @@
+namespace blood_asr
+
+// Probe the actual graphs before accepting an imported model. File names,
+// quantization and model versions are not part of this contract. A rejected
+// contract leaves the original Android recognizer available for that export.
+fn compatible(port: Port, dtype: i32, dims: [i64]) -> bool {
+    if port.dtype != dtype || port.rank != dims.len() { return false }
+    for i in 0..dims.len() {
+        let actual = port.shape[i]
+        if actual == 0 || actual < -1 { return false }
+        if actual != -1 && actual != dims[i] { return false }
+    }
+    true
+}
+
+fn arity(r: Asr, session: u64, inputs: u64, outputs: u64) -> bool needs { std.Unsafe, Ort } {
+    session != 0 && ort_get(r,30,session) == inputs && ort_get(r,31,session) == outputs
+}
+
+fn meta_int(r: Asr, meta: u64, name: std.ffi.CStr) -> i64 needs { std.Unsafe, Ort } {
+    let s = ort_metadata(r,meta,name)
+    if s.len() > 8 { return 0 }
+    std.num.parse_i64(s) ?? 0
+}
+
+fn whisper_config(mut r: Asr, meta: u64) -> bool needs { std.Unsafe, Ort } {
+    r.layers = meta_int(r,meta,c"n_text_layer")
+    r.hidden = meta_int(r,meta,c"n_text_state")
+    if r.layers < 1 || r.layers > 32 || r.hidden < 1 || r.hidden > 1536 { return false }
+    // The standard multilingual Whisper tokenizer and prompt. Variants
+    // with e.g. 128 mel bands or other token IDs require another frontend.
+    r.bands = 80
+    r.vocab = 51865
+    meta_int(r,meta,c"n_mels") == 80 && meta_int(r,meta,c"n_vocab") == 51865 &&
+        meta_int(r,meta,c"n_audio_ctx") == 1500 && meta_int(r,meta,c"n_text_ctx") == 448 &&
+        meta_int(r,meta,c"is_multilingual") == 1 && meta_int(r,meta,c"sot") == 50258 &&
+        meta_int(r,meta,c"eot") == 50257 && meta_int(r,meta,c"transcribe") == 50359 &&
+        meta_int(r,meta,c"no_timestamps") == 50363
+}
+
+fn whisper_graph(r: Asr) -> bool needs { std.Unsafe, Ort } {
+    if !arity(r,r.encoder,1,2) || !arity(r,r.decoder,6,3) { return false }
+    if !compatible(ort_port(r,r.encoder,false,0),1,[1,80,-1]) ||
+       !compatible(ort_port(r,r.decoder,false,0),7,[1,-1]) ||
+       !compatible(ort_port(r,r.decoder,false,5),7,[1]) ||
+       !compatible(ort_port(r,r.decoder,true,0),1,[1,-1,r.vocab.to_i64()]) { return false }
+    let cross: [i64; 4] = [r.layers,1,-1,r.hidden]
+    let cache: [i64; 4] = [r.layers,1,448,r.hidden]
+    for i in 0..2 {
+        if !compatible(ort_port(r,r.encoder,true,i),1,cross) ||
+           !compatible(ort_port(r,r.decoder,false,i+3),1,cross) ||
+           !compatible(ort_port(r,r.decoder,false,i+1),1,cache) ||
+           !compatible(ort_port(r,r.decoder,true,i+1),1,cache) { return false }
+    }
+    true
+}
+
+fn nemo_config(mut r: Asr, meta: u64) -> bool needs { std.Unsafe, Ort } {
+    let vocab = meta_int(r,meta,c"vocab_size")
+    let bands = meta_int(r,meta,c"feat_dim")
+    if vocab <= 0 || vocab > 131072 || (bands != 80 && bands != 128) { return false }
+    if ort_metadata(r,meta,c"normalize_type") != "per_feature" || meta_int(r,meta,c"is_giga_am") != 0 { return false }
+    r.layers = meta_int(r,meta,c"pred_rnn_layers")
+    r.hidden = meta_int(r,meta,c"pred_hidden")
+    let state = meta_int(r,meta,c"decoder_state_dim")
+    if (state != 0 && state != r.hidden) || r.layers < 1 || r.layers > 16 || r.hidden < 1 || r.hidden > 4096 { return false }
+    // NeMo excludes the final blank from vocab_size.
+    r.vocab = vocab.to_u64()+1
+    r.bands = bands.to_u64()
+    true
+}
+
+fn nemo_graph(mut r: Asr) -> bool needs { std.Unsafe, Ort } {
+    if !arity(r,r.encoder,2,2) || !arity(r,r.decoder,4,4) || !arity(r,r.joiner,2,1) { return false }
+    let enc = ort_port(r,r.encoder,true,0)
+    let channels = enc.shape[1]
+    let length = ort_port(r,r.encoder,true,1)
+    if channels < 1 || channels > 4096 || !compatible(enc,1,[1,channels,-1]) ||
+       (!compatible(length,7,[1]) && !compatible(length,6,[1])) ||
+       !compatible(ort_port(r,r.encoder,false,0),1,[1,r.bands.to_i64(),-1]) ||
+       !compatible(ort_port(r,r.encoder,false,1),7,[1]) { return false }
+    if !compatible(ort_port(r,r.decoder,false,0),6,[1,1]) ||
+       !compatible(ort_port(r,r.decoder,false,1),6,[1]) ||
+       !compatible(ort_port(r,r.decoder,true,0),1,[1,r.hidden,1]) { return false }
+    for i in 2..4 {
+        if !compatible(ort_port(r,r.decoder,false,i),1,[r.layers,1,r.hidden]) ||
+           !compatible(ort_port(r,r.decoder,true,i),1,[r.layers,1,r.hidden]) { return false }
+    }
+    let logits = ort_port(r,r.joiner,true,0)
+    let symbols = logits.shape[3]
+    if symbols < r.vocab.to_i64() || symbols > r.vocab.to_i64()+64 ||
+       !compatible(logits,1,[1,1,1,symbols]) ||
+       !compatible(ort_port(r,r.joiner,false,0),1,[1,channels,1]) ||
+       !compatible(ort_port(r,r.joiner,false,1),1,[1,r.hidden,1]) { return false }
+    r.width = channels.to_u64()
+    // A standard RNN-T has only token logits. TDT appends its duration
+    // logits. This also handles older exports with no is_tdt metadata.
+    r.durations = symbols.to_u64()-r.vocab
+    true
+}
+
+fn open_graphs(mut r: Asr, encoder: str, decoder: str, joiner: str, threads: i32) -> bool needs { std.Unsafe, Ort } {
+    if encoder.is_empty() || decoder.is_empty() || threads < 1 || threads > 4 { return false }
+    if !ort_init(mut r) { return false }
+    r.encoder = ort_session(r,encoder,threads)
+    if r.encoder == 0 { return false }
+    let meta = ort_get(r,111,r.encoder)
+    if meta == 0 { return false }
+    let whisper = joiner.is_empty()
+    let supported = if whisper { whisper_config(mut r,meta) } else { nemo_config(mut r,meta) }
+    Ort.release(ort(r,118),meta)
+    if !supported { return false }
+    r.decoder = ort_session(r,decoder,threads)
+    if r.decoder == 0 { return false }
+    if whisper { return whisper_graph(r) }
+    r.joiner = ort_session(r,joiner,threads)
+    nemo_graph(mut r)
+}
+
+test "graph contracts distinguish dynamic time from incompatible fixed axes" {
+    let port = Port { dtype:1, rank:3, shape:[-1,128,-1,0,0] }
+    assert compatible(port,1,[1,128,-1])
+    assert !compatible(port,1,[1,80,-1])
+    assert !compatible(port,7,[1,128,-1])
+    assert !compatible(port,1,[128,-1])
+    port.shape[2] = 128
+    assert !compatible(port,1,[1,128,-1])
+}

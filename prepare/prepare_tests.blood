@@ -1,0 +1,87 @@
+namespace prepare
+
+test "cache paths stay relative to Bloodlet even when run inside prepare" {
+    assert cache_dir(".", "") == "./build/models"
+    assert cache_dir("..", "") == "../build/models"
+    assert cache_dir("..", "models: local/") == "../models: local/"
+    assert cache_dir("..", "/var/tmp/a b; *") == "/var/tmp/a b; *"
+}
+
+test "the three pinned releases retain their cache names and install destinations" {
+    let items = dependencies()
+    assert items.len() == 3
+    assert items[0].name == "sherpa.aar" && items[0].target is .Library
+    assert items[1].name == "tiny.tar.bz2" && items[1].target == .Model("tiny")
+    assert items[2].name == "parakeet.tar.bz2" && items[2].target == .Model("parakeet")
+    for item in items {
+        assert item.url.starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/")
+        assert item.sha256.len() == 64 && std.enc.is_lower_hex(item.sha256)
+    }
+}
+
+test "only a complete digest in the first field of sha256sum can pass" {
+    let items = dependencies()
+    let sha = items[0].sha256
+    assert matches_checksum(sha, "$sha  /some/cache with spaces/sherpa.aar")
+    assert !matches_checksum(sha, "${items[1].sha256}  /cache/$sha")
+    assert !matches_checksum(sha, "${sha}0  /cache")
+    assert !matches_checksum(sha, "")
+    assert !matches_checksum("bad", "bad  file")
+}
+
+test "each archive accepts its official hash and Parakeet also keeps its legacy cache hash" {
+    let items = dependencies()
+    assert items[0].sha256 == "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087"
+    assert items[1].sha256 == "c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1"
+    assert items[2].sha256 == "daf34ca320386195087cf4a8fe1080b50cc3da2a5648a6a06291f69be5ca18e8"
+    assert items[0].legacy_sha256.is_empty()
+    assert items[1].legacy_sha256.is_empty()
+    assert items[2].legacy_sha256 == "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1"
+
+    let aar = items[0].sha256
+    let tiny = items[1].sha256
+    let parakeet = items[2].sha256
+    let old = items[2].legacy_sha256
+
+    assert checksum_accepted(aar, "", "$aar  /cache/sherpa.aar", true)
+    assert checksum_accepted(aar, "", "$aar  /cache/sherpa.aar", false)
+    assert !checksum_accepted(aar, "", "$tiny  /cache/sherpa.aar", true)
+    assert !checksum_accepted(aar, "", "$old  /cache/sherpa.aar", false)
+    assert !checksum_accepted(aar, "", "${aar}0  /cache/sherpa.aar", true)
+
+    assert checksum_accepted(tiny, "", "$tiny  /cache/tiny.tar.bz2", true)
+    assert checksum_accepted(tiny, "", "$tiny  /cache/tiny.tar.bz2", false)
+    assert !checksum_accepted(tiny, "", "$parakeet  /cache/tiny.tar.bz2", true)
+    assert !checksum_accepted(tiny, "", "$old  /cache/tiny.tar.bz2", false)
+    assert !checksum_accepted(tiny, "", " $tiny  /cache/tiny.tar.bz2", true)
+
+    assert checksum_accepted(parakeet, old, "$parakeet  /cache/parakeet.tar.bz2", true)
+    assert checksum_accepted(parakeet, old, "$parakeet  /cache/parakeet.tar.bz2", false)
+    assert checksum_accepted(parakeet, old, "$old  /cache/parakeet.tar.bz2", true)
+    assert !checksum_accepted(parakeet, old, "$old  /cache/parakeet.tar.bz2", false)
+    assert !checksum_accepted(parakeet, old, "$aar  /cache/parakeet.tar.bz2", true)
+    assert !checksum_accepted(parakeet, old, "$tiny  /cache/parakeet.tar.bz2", false)
+    assert !checksum_accepted(parakeet, old, "", false)
+}
+
+test "only zero exit status permits the next preparation step" {
+    require_success("curl", .Code(0))?
+    let download = try require_success("curl", .Code(23))
+    let digest = try require_success("sha256sum", .Signal(9))
+    let archive = try require_success("tar", .Unknown)
+    assert download.is_err() && digest.is_err() && archive.is_err()
+}
+
+test "model extraction accepts both naming schemes and requires regular weights and tokens" {
+    let encoder = std.sys.DirEntry { name: "encoder.int8.onnx", kind: .File }
+    let tokens = std.sys.DirEntry { name: "tokens.txt", kind: .File }
+    assert model_files([encoder.clone(), tokens.clone()])
+    assert model_files([
+        std.sys.DirEntry { name: "tiny-decoder.int8.onnx", kind: .File },
+        std.sys.DirEntry { name: "tiny-tokens.txt", kind: .File },
+    ])
+    assert !model_files([tokens.clone()])
+    assert !model_files([encoder.clone()])
+    assert !model_files([encoder.clone(), tokens.clone(), std.sys.DirEntry { name: "extra.onnx", kind: .File }])
+    assert !model_files([encoder, tokens, std.sys.DirEntry { name: "joiner.int8.onnx", kind: .Symlink }])
+}

@@ -1,0 +1,68 @@
+namespace blood_asr
+
+// Keep the dlopen reference until the recognizer AND its last stream are
+// gone. Never resolve a Sherpa method against the process-wide namespace:
+// this adapter exports the same names as the original library.
+@derive(Copy)
+struct JniBackend {
+    handle: u64
+    library: u64 = 0
+    create_stream: u64 = 0
+    accept: u64 = 0
+    decode: u64 = 0
+    result: u64 = 0
+    delete_stream: u64 = 0
+    delete_model: u64 = 0
+}
+
+shareable extern service AsrNative {
+    @indirect fn open_asset(fp: u64, env: u64, receiver: u64, assets: u64, config: u64) -> u64
+    @indirect fn call(fp: u64, env: u64, receiver: u64, arg: u64) -> u64
+    @indirect fn accept(fp: u64, env: u64, receiver: u64, stream: u64, samples: u64, rate: i32)
+    @indirect fn decode(fp: u64, env: u64, receiver: u64, model: u64, stream: u64)
+    @indirect fn delete(fp: u64, env: u64, receiver: u64, handle: u64)
+    @indirect fn log(fp: u64, priority: i32, tag: std.ffi.CStr, message: std.ffi.CStr) -> i32
+}
+
+fn jni_fallback(env: u64, receiver: u64, assets: u64, config: u64)
+        -> Option<JniBackend> needs { Ort, AsrNative } {
+    let lib = Ort.open(c"libsherpa_fallback.so",2) // RTLD_NOW
+    if lib == 0 { return .None }
+    let create = if assets == 0 {
+        Ort.symbol(lib,c"Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_newFromFile")
+    } else {
+        Ort.symbol(lib,c"Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_newFromAsset")
+    }
+    let api = JniBackend {
+        handle:0, library:lib,
+        create_stream:Ort.symbol(lib,c"Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_createStream"),
+        accept:Ort.symbol(lib,c"Java_com_k2fsa_sherpa_onnx_OfflineStream_acceptWaveform"),
+        decode:Ort.symbol(lib,c"Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_decode"),
+        result:Ort.symbol(lib,c"Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_getResult"),
+        delete_stream:Ort.symbol(lib,c"Java_com_k2fsa_sherpa_onnx_OfflineStream_delete"),
+        delete_model:Ort.symbol(lib,c"Java_com_k2fsa_sherpa_onnx_OfflineRecognizer_delete")
+    }
+    if create == 0 || api.create_stream == 0 || api.accept == 0 || api.decode == 0 ||
+            api.result == 0 || api.delete_stream == 0 || api.delete_model == 0 {
+        Ort.close(lib)
+        return .None
+    }
+    api.handle = if assets == 0 { AsrNative.call(create,env,receiver,config) }
+                 else { AsrNative.open_asset(create,env,receiver,assets,config) }
+    if api.handle == 0 {
+        Ort.close(lib)
+        return .None
+    }
+    .Some(api)
+}
+
+fn jni_log_backend(local: bool) needs { Ort, AsrNative } {
+    let lib = Ort.open(c"liblog.so",2)
+    if lib == 0 { return }
+    let write = Ort.symbol(lib,c"__android_log_write")
+    if write != 0 {
+        let name = if local { c"backend=Blood" } else { c"backend=Sherpa" }
+        AsrNative.log(write,4,c"GocciaASR",name)
+    }
+    let _ = Ort.close(lib)
+}

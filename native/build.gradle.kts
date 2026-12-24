@@ -17,8 +17,8 @@ android {
         applicationId = "it.goccia.voce"
         minSdk = 28
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.0"
+        versionCode = 10
+        versionName = "1.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += if (emulator) "x86_64" else "arm64-v8a" }
     }
@@ -46,12 +46,26 @@ android {
 }
 val output = layout.buildDirectory.dir(if (emulator) "blood-x86" else "blood-arm")
 val compileBlood = tasks.register<Exec>("compileBlood") {
-    workingDir(rootProject.file("audio"))
-    inputs.files(fileTree(workingDir) { include("*.blood", "*.sh", "*.py") },
+    val pinned = File(System.getProperty("user.home"), ".blood/toolchains/v0.0.19/blood")
+    val blood = providers.environmentVariable("BLOOD").orNull?.takeIf { it.isNotBlank() }
+        ?: if (pinned.canExecute()) pinned.absolutePath else "blood"
+    val target = if (emulator) "bench-x86" else "arm"
+    workingDir(rootProject.file("audio/tool"))
+    inputs.property("target", target)
+    inputs.property("blood", blood)
+    inputs.property("hostCompiler", providers.environmentVariable("BLOOD_CC").orElse(""))
+    inputs.property("ndk", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
+    inputs.property("sdk", providers.environmentVariable("ANDROID_HOME").orElse(""))
+    inputs.files(fileTree(rootProject.file("audio")) {
+            include("*.blood", "tool/*.blood")
+            if (emulator) include("retarget/*.blood", "vector/*.blood")
+        },
         fileTree(project.file("src")) { include("*.blood") }, fileTree(project.file("bridge")) { include("*.blood") })
     outputs.dir(output.map { it.dir("jni") })
-    commandLine("bash", "build.sh", output.get().asFile.absolutePath,
-        if (emulator) "bench-x86" else "arm", project.file("src").absolutePath)
+    outputs.files(output.map { it.file("audio.h") }, output.map { it.file("jni.h") })
+    if (emulator) outputs.files(output.map { it.file("retarget") }, output.map { it.file("compat.o") })
+    environment("BLOOD", blood)
+    commandLine(blood, "run", "--release", "--", layout.buildDirectory.get().asFile.absolutePath, target)
 }
 android.sourceSets[if (emulator) "debug" else "main"].jniLibs.srcDir(output.map { it.dir("jni") })
 tasks.named("preBuild").configure { dependsOn(compileBlood,tests) }

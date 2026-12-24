@@ -123,6 +123,11 @@ fn invoke(op: i32, mut state: [f32], mut buffer: [f32]) -> i32 {
         if state.len() < 64 { return -1 }
         return touch(op,mut state)
     }
+    // Each host validates the slice lengths for its own commands.
+    if op <= -71 && op >= -78 { return theme_host(op,mut state,mut buffer) }
+    if op <= -79 && op >= -85 { return view_host(op,mut state,mut buffer) }
+    if op <= -86 && op >= -92 { return service_host(op,mut state,mut buffer) }
+    if op <= -93 && op >= -99 { return storage_host(op,mut state,mut buffer) }
     if op <= -100 && op >= -219 {
         if op <= -210 && state.len() < 10 { return -1 }
         return string_value(-100-op,state,mut buffer)
@@ -157,4 +162,13 @@ fn invoke(op: i32, mut state: [f32], mut buffer: [f32]) -> i32 {
         },
         _ => -1
     }
+}
+
+test "call rejects empty inputs for theme, view, service and storage hosts" {
+    let state: Vec<f32> = []
+    let buffer: Vec<f32> = []
+    assert call(-71,mut state,mut buffer) == -1
+    assert call(-79,mut state,mut buffer) == -1
+    assert call(-86,mut state,mut buffer) == -1
+    assert call(-93,mut state,mut buffer) == -1
 }

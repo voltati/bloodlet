@@ -5,7 +5,7 @@ local.properties
 app/libs/
 app/src/main/assets/
 *.apk
-audio/.blood/
+.blood/
 *.keystore
 *.jks
 *.p12
