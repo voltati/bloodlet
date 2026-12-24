@@ -54,6 +54,7 @@ const VOICE_GAIN: u64 = 97
 const PRESS_DEPTH: u64 = 98
 const ACCENT: u64 = 99
 const CUSTOM: u64 = 100
+const CUSTOM_STATIC: f32 = 2.0
 const BACKDROP: u64 = 101
 const CURVE: u64 = 102
 const PLAYHEAD: u64 = 103
@@ -217,6 +218,21 @@ fn setting(s: [f32], key: u64, fallback: f32) -> f32 {
     fallback
 }
 
+fn idle_settled(s: [f32]) -> bool {
+    if s[REVEAL] != 1.0 || s[PRESSED] != 0.0 || s[DISCARDING] != 0.0 || s[LEVEL] > 0.0 {
+        return false
+    }
+    if std.f32.abs(s[PRESS]-1.0) > 0.001*setting(s,PRESS_DEPTH,0.08) { return false }
+    if s[VOICE] >= 0.001 || s[FADE] >= 0.001 || s[ALERT] >= 0.001
+        || s[LISTEN_MIX] > 0.0 || s[RELEASE_ACTIVE] != 0.0 {
+        return false
+    }
+    for i in 64..91 {
+        if s[i] >= 0.001 { return false }
+    }
+    true
+}
+
 fn transition(mut s: [f32]) {
     let dt = if s[MOVING] == 0.0 { 10000.0 } else { std.f32.clamp(s[DT],1.0,60.0) }
     if s[STAGE] != s[OLD_PHASE] {
@@ -286,7 +302,9 @@ fn transition(mut s: [f32]) {
     let resting = closing && s[OPEN] == 0.0 && std.f32.abs(s[PRESS]-1.0) < 0.001
         && s[PRESENCE] == 1.0 && s[COLOR_AGE] >= 260.0
     s[REDRAW] = if s[MOVING] == 0.0 && s[STAGE] != LISTENING { -1.0 }
-        else if resting && s[ART] != 3.0 { 32.0 } else { 0.0 }
+        else if resting {
+            if s[CUSTOM] == CUSTOM_STATIC && idle_settled(s) { -1.0 } else { 32.0 }
+        } else { 0.0 }
     settle_style(mut s)
 }
 

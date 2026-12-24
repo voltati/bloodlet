@@ -15,6 +15,8 @@ const ANIMATED_KEYS: str = "x y width height rotation opacity stroke radius scal
 struct ThemeCost {
     instances: u64 = 0
     work: u64 = 0
+    track_idle: bool = false
+    idle_animated: bool = false
 }
 
 fn pixel_effect(id: i32) -> bool { id == 5 || id == 11 || id == 12 }
@@ -93,6 +95,9 @@ fn compile_track(t: Vec<ThemeField>, k: u64, fallback: f32, depth: u64, copies: 
     }
     theme_keys(t,k,"source values periodMs offset smooth")?
     let source = theme_choice(t,k,"source",MOTION_INPUTS,-1)?
+    if cost.track_idle && (source == 0 || source == 1 || source == 20) {
+        cost.idle_animated = true
+    }
     let values = prop(t,k,"values")
     let n = theme_list(t,values,2,64)?
     code.push(1.0+source.to_f32())
@@ -257,7 +262,10 @@ fn compile_skin(t: Vec<ThemeField>, obj: u64) -> Vec<f32> fails { std.Malformed 
     let list = prop(t,obj,"layers")
     let animations = prop(t,obj,"animations")
     let cost = ThemeCost {}
-    if list != 0 { compile_layers(t,list,rgb,1,0,0,mut cost,mut code)? }
+    if list != 0 {
+        cost.track_idle = true
+        compile_layers(t,list,rgb,1,0,0,mut cost,mut code)?
+    }
     let idle = false
     if animations != 0 {
         theme_keys(t,animations,ANIMATION_PHASES)?
@@ -266,10 +274,14 @@ fn compile_skin(t: Vec<ThemeField>, obj: u64) -> Vec<f32> fails { std.Malformed 
             let layers = prop(t,animations,names[i])
             if layers == 0 { continue }
             if i == 0 && t[layers].value > 0.0 { idle = true }
+            cost.track_idle = i == 0
             compile_layers(t,layers,rgb,1,0,i+1,mut cost,mut code)?
         }
     }
-    if art == 4 { theme_check(idle || (list != 0 && t[list].value > 0.0),t[obj].start_byte)? }
+    if art == 4 {
+        theme_check(idle || (list != 0 && t[list].value > 0.0),t[obj].start_byte)?
+        if !cost.idle_animated { code[CUSTOM] = CUSTOM_STATIC }
+    }
     code
 }
 

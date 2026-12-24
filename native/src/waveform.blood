@@ -296,7 +296,7 @@ fn draw_surface(mut s: [f32], mut out: [f32]) -> i32 {
         let builtin = (art == 0 && family == 1) || (art == 1 && family == 3)
             || (art == 2 && family == 2) || (art == 3 && family == 0)
         // The editor also permits mixing an effect with a different material.
-        if family >= 0 && (!builtin || s[CUSTOM] == 1.0) {
+        if family >= 0 && (!builtin || s[CUSTOM] != 0.0) {
             signal(mut out,f.travel,f,samples,s[ART])
         } else {
             controls(mut out,f.travel,smooth((f.open-0.46)/0.53),f)
