@@ -39,6 +39,32 @@ test "blend parity for in-range RGB24 endpoints, ties and interior weights" {
     assert blend(0x000000,0x010101,0.5) == 0x010101
 }
 
+pub fn bench_blend_endpoint(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let i: i32 = 0
+    while b.step() {
+        let a = std.i32.black_box(i.wrapping_mul(7919).wrapping_add(0x123456) & 0xffffff)
+        let c = std.i32.black_box(i.wrapping_mul(104729).wrapping_add(0xabcdef) & 0xffffff)
+        let t = std.f32.black_box((i & 1).to_f32())
+        acc = acc.wrapping_add(blend(a,c,t).to_u64())
+        i = i.wrapping_add(1)
+    }
+    acc
+}
+
+pub fn bench_blend_interior(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let i: i32 = 0
+    while b.step() {
+        let a = std.i32.black_box(i.wrapping_mul(7919).wrapping_add(0x123456) & 0xffffff)
+        let c = std.i32.black_box(i.wrapping_mul(104729).wrapping_add(0xabcdef) & 0xffffff)
+        let t = std.f32.black_box(0.15+(i & 3).to_f32()*0.2)
+        acc = acc.wrapping_add(blend(a,c,t).to_u64())
+        i = i.wrapping_add(1)
+    }
+    acc
+}
+
 test "blend parity preserves out-of-range and negative channel masking" {
     let values: [i32; 15] = [
         -2147483648, -16777217, -65537, -65536, -257, -256, -255, -1,
