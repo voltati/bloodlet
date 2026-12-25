@@ -153,12 +153,46 @@ fn theme_document(op: i32, action: i32, index: i32, floating: bool, raw: str, ex
     true
 }
 
+const EDITOR_MATERIALS: [str; 5] = ["Liquid Metal","Pixel","Liquid Glass","Sangue","Personalizzato"]
+const EDITOR_EFFECTS: [str; 13] = ["Pioggia","Cerchi","Orbita","Mercurio","Prisma","Matrice","Nessuno","Magnete","Elica","Aurora","Bolle","Cometa","Scintille"]
+const EDITOR_CURVES: [str; 4] = ["Naturale","Lineare","Morbida","Scattante"]
+const EDITOR_TITLES: [str; 16] = [
+    "Velocità generale","Dimensione a riposo","Risposta alla voce","Compressione",
+    "Apertura","Chiusura","Comparsa","Scomparsa","Inerzia della voce","Pressione",
+    "Trascrizione","Annullamento","Ingresso in ascolto","Uscita dall’ascolto",
+    "Velocità in ascolto","Velocità a riposo"
+]
+const EDITOR_INHERITED: [str; 4] = ["Generale","Generale","Predefinita","Predefinita"]
+
+fn append_choices(mut bytes: std.bytes.Bytes, labels: [str], separator: u8) {
+    for i in 0..labels.len() {
+        if i > 0 { bytes.push_byte(separator) }
+        bytes.push_str(labels[i])
+    }
+}
+
+fn theme_title_hidden_on_home(i: u64) -> bool {
+    i == 6 || i == 7
+}
+
+fn theme_curve_choice(curve: f32) -> f32 {
+    if curve > 0.0 { 5.0 } else if curve == 0.0 { 4.0 } else { -1.0-curve }
+}
+
+fn editor_effect_shown(pixel: bool, id: i32) -> bool {
+    pixel || !pixel_effect(id)
+}
+
 fn theme_catalog(mut bytes: std.bytes.Bytes) {
     append_column(mut bytes,EFFECT_IDS)
-    append_column(mut bytes,"Pioggia Cerchi Orbita Mercurio Prisma Matrice Nessuno Magnete Elica Aurora Bolle Cometa Scintille")
-    append_column(mut bytes,"Liquid Metal|Pixel|Liquid Glass|Sangue|Personalizzato")
-    append_column(mut bytes,"Naturale|Lineare|Morbida|Scattante")
-    append_column(mut bytes,"Velocità generale|Dimensione a riposo|Risposta alla voce|Compressione|Apertura|Chiusura|Comparsa|Scomparsa|Inerzia della voce|Pressione|Trascrizione|Annullamento|Ingresso in ascolto|Uscita dall’ascolto|Velocità in ascolto|Velocità a riposo")
+    append_choices(mut bytes,EDITOR_EFFECTS,' ')
+    bytes.push_byte(0)
+    append_choices(mut bytes,EDITOR_MATERIALS,'|')
+    bytes.push_byte(0)
+    append_choices(mut bytes,EDITOR_CURVES,'|')
+    bytes.push_byte(0)
+    append_choices(mut bytes,EDITOR_TITLES,'|')
+    bytes.push_byte(0)
     for i in 0..6 { append_column(mut bytes,finish_name(i.to_i32())) }
 }
 
@@ -167,7 +201,7 @@ fn theme_controls(code: [f32], mut values: [f32]) -> i32 {
     for i in 0..6 { values[i] = tint(i.to_i32()).to_f32() }
     values[6] = 16728157.0
     for i in 0..13 {
-        values[7+i] = if code[ART] == 1.0 || !pixel_effect(i.to_i32()) { 1.0 } else { 0.0 }
+        values[7+i] = if editor_effect_shown(code[ART] == 1.0,i.to_i32()) { 1.0 } else { 0.0 }
     }
     for i in 0..16 {
         let p = 20+i*5
@@ -177,11 +211,11 @@ fn theme_controls(code: [f32], mut values: [f32]) -> i32 {
         values[p+1] = std.f32.round(parameter_max(i)*scale)-low
         values[p+2] = std.f32.round(code[parameter_slot(i)]*scale)-low
         values[p+3] = if scale == 100.0 { 0.0 } else { 1.0 }
-        values[p+4] = if i == 6 || i == 7 { 1.0 } else { 0.0 }
+        values[p+4] = if theme_title_hidden_on_home(i) { 1.0 } else { 0.0 }
     }
     for i in 0..4 {
         let curve = code[116+2*i]
-        values[100+i] = if curve > 0.0 { 5.0 } else if curve == 0.0 { 4.0 } else { -1.0-curve }
+        values[100+i] = theme_curve_choice(curve)
     }
     0
 }

@@ -1,0 +1,40 @@
+namespace goccia_audio
+
+pub fn bench_editor_options_home(mut b: std.perf.Bencher) -> u64 {
+    let input = std.bytes.Bytes.new()
+    input.push_str(r#"{"material":"metal","effect":"helix"}"#)
+    let empty = std.bytes.Bytes.new()
+    let out: [u8; 4096] = [0; 4096]
+    let acc: u64 = 0u64
+    while b.step() {
+        let n = process_data(72,0,0,0,input.view_of(),empty.view_of(),mut out)
+        acc = acc.wrapping_add(n.to_u64())
+    }
+    acc
+}
+
+pub fn bench_editor_options_pixel_layers(mut b: std.perf.Bencher) -> u64 {
+    let input = std.bytes.Bytes.new()
+    input.push_str(r#"{"material":"pixel","effect":"matrix","layers":[{"shape":"ellipse"}],"hideCurve":"fast"}"#)
+    let empty = std.bytes.Bytes.new()
+    let out: [u8; 4096] = [0; 4096]
+    let acc: u64 = 0u64
+    while b.step() {
+        let n = process_data(72,1,0,0,input.view_of(),empty.view_of(),mut out)
+        acc = acc.wrapping_add(n.to_u64())
+    }
+    acc
+}
+
+pub fn bench_editor_source_control(mut b: std.perf.Bencher) -> u64 {
+    let input = std.bytes.Bytes.new()
+    input.push_str(r#"{"material":"metal","effect":"helix","gain":1.20e-1}"#)
+    let empty = std.bytes.Bytes.new()
+    let out: [u8; 4096] = [0; 4096]
+    let acc: u64 = 0u64
+    while b.step() {
+        let n = process_data(70,0,0,0,input.view_of(),empty.view_of(),mut out)
+        acc = acc.wrapping_add(n.to_u64())
+    }
+    acc
+}

@@ -253,12 +253,17 @@ fn theme_filename(name: str, mut bytes: std.bytes.Bytes) {
     bytes.push_str(".goccia")
 }
 
-fn editor_effects(pixel: bool) -> Vec<i32> {
-    let ids: Vec<i32> = []
-    for i in 0..13 {
-        if pixel || !pixel_effect(i.to_i32()) { ids.push(i.to_i32()) }
+// Find the displayed effect at a menu offset without allocating a list.
+fn editor_effect_at(pixel: bool, index: i32) -> i32 {
+    if index < 0 { return -1 }
+    let shown: i32 = 0
+    for id in 0..13 {
+        if editor_effect_shown(pixel,id.to_i32()) {
+            if shown == index { return id.to_i32() }
+            shown += 1
+        }
     }
-    ids
+    -1
 }
 
 // Columns: material choices, effect choices, slider titles, backdrop label,
@@ -266,47 +271,41 @@ fn editor_effects(pixel: bool) -> Vec<i32> {
 // Keep the slider indices stable by leaving hidden titles empty.
 fn editor_options(raw: str, floating: bool, mut bytes: std.bytes.Bytes) fails { std.Malformed } {
     let code = compile_skin(theme_table(raw)?,0)?
-    let controls: [f32; 104] = [0.0; 104]
-    let _ = theme_controls(code,mut controls)
-    let catalog = std.bytes.Bytes.new()
-    theme_catalog(mut catalog)
-    let labels = std.text.from_utf8_lossy(catalog).split("\0")
-    let materials = labels[2].split("|")
-    for i in 0..materials.len() {
+    for i in 0..EDITOR_MATERIALS.len() {
         if i == 4 && code.len() == THEME_HEADER { break }
         if i > 0 { bytes.push_byte('|') }
-        bytes.push_str(materials[i])
+        bytes.push_str(EDITOR_MATERIALS[i])
     }
     bytes.push_byte(0)
-    let effects = labels[1].split(" ")
-    for id in editor_effects(code[ART] == 1.0) {
-        if id > 0 { bytes.push_byte('|') }
-        bytes.push_str(effects[id.to_u64()])
+    let pixel = code[ART] == 1.0
+    let shown: u64 = 0
+    for id in 0..EDITOR_EFFECTS.len() {
+        if !editor_effect_shown(pixel,id.to_i32()) { continue }
+        if shown > 0 { bytes.push_byte('|') }
+        bytes.push_str(EDITOR_EFFECTS[id])
+        shown += 1
     }
     bytes.push_byte(0)
-    let titles = labels[4].split("|")
-    for i in 0..titles.len() {
+    for i in 0..EDITOR_TITLES.len() {
         if i > 0 { bytes.push_byte('|') }
-        if floating || controls[24+5*i] == 0.0 { bytes.push_str(titles[i]) }
+        if floating || !theme_title_hidden_on_home(i) { bytes.push_str(EDITOR_TITLES[i]) }
     }
     bytes.push_byte(0)
     append_column(mut bytes,if code[BACKDROP] == 1.0 { "Attivo" } else { "Disattivato" })
     append_column(mut bytes,if floating { "Copia nell’app" } else { "Copia nelle altre app" })
     let count: u64 = if floating { 4 } else { 2 }
-    let inherited = ["Generale","Generale","Predefinita","Predefinita"]
-    let curves = labels[3].split("|")
     for i in 0..count {
         if i > 0 { bytes.push_byte('|') }
-        let selected = controls[100+i].to_u64()
-        if selected < curves.len() { bytes.push_str(curves[selected]) }
-        else if selected == 4 { bytes.push_str(inherited[i]) }
+        let selected = theme_curve_choice(code[116+2*i]).to_u64()
+        if selected < 4 { bytes.push_str(EDITOR_CURVES[selected]) }
+        else if selected == 4 { bytes.push_str(EDITOR_INHERITED[i]) }
         else { bytes.push_str("Bézier") }
     }
     for i in 0..count {
         bytes.push_byte(0)
-        bytes.push_str(labels[3])
+        append_choices(mut bytes,EDITOR_CURVES,'|')
         bytes.push_byte('|')
-        bytes.push_str(inherited[i])
+        bytes.push_str(EDITOR_INHERITED[i])
     }
 }
 
@@ -333,9 +332,9 @@ fn editor_change(raw: str, floating: bool, action: i32, index: i32, text: str,
     } else if action == 4 || action == 7 {
         let material = theme_choice(t,obj,"material",MATERIAL_NAMES,-1)?
         if action == 4 {
-            let ids = editor_effects(material == 1)
-            theme_check(index >= 0 && index.to_u64() < ids.len(),0)?
-            value = ids[index.to_u64()]
+            let id = editor_effect_at(material == 1,index)
+            theme_check(id >= 0,0)?
+            value = id
         } else {
             let fallback: f32 = if material == 4 { 0.0 } else { 1.0 }
             value = 1-theme_bool(t,obj,"backdrop",fallback)?.to_i32()
@@ -387,6 +386,62 @@ test "theme editor offers surface-specific curves, sliders and effects" {
     assert second[1].split("|")[5] == "Matrice" && second[2].split("|")[6] == "Comparsa"
     assert second[4] == "Copia nell’app"
     assert second[5].ends_with("|Predefinita|Scattante") && second[9].ends_with("|Predefinita")
+}
+
+test "theme editor options preserve labels, hidden titles and visible phase curves" {
+    let raw = r#"{"material":"metal","effect":"helix","openCurve":"natural","closeCurve":"linear","showCurve":"smooth","hideCurve":"fast"}"#
+    let home = std.bytes.Bytes.new()
+    editor_options(raw,false,mut home)?
+    let first = std.text.from_utf8_lossy(home).split("\0")
+    assert first.len() == 8
+    assert first[0] == "Liquid Metal|Pixel|Liquid Glass|Sangue"
+    assert first[1] == "Pioggia|Cerchi|Orbita|Mercurio|Prisma|Nessuno|Magnete|Elica|Aurora|Bolle"
+    assert first[2] == "Velocità generale|Dimensione a riposo|Risposta alla voce|Compressione|Apertura|Chiusura|||Inerzia della voce|Pressione|Trascrizione|Annullamento|Ingresso in ascolto|Uscita dall’ascolto|Velocità in ascolto|Velocità a riposo"
+    assert first[3] == "Attivo" && first[4] == "Copia nelle altre app"
+    assert first[5] == "Naturale|Lineare"
+    assert first[6] == "Naturale|Lineare|Morbida|Scattante|Generale"
+    assert first[7] == "Naturale|Lineare|Morbida|Scattante|Generale"
+    let floating = std.bytes.Bytes.new()
+    editor_options(raw,true,mut floating)?
+    let second = std.text.from_utf8_lossy(floating).split("\0")
+    assert second.len() == 10
+    assert second[2].split("|").len() == 16 && second[2].split("|")[6] == "Comparsa"
+    assert second[5] == "Naturale|Lineare|Morbida|Scattante"
+    assert second[6] == "Naturale|Lineare|Morbida|Scattante|Generale"
+    assert second[7] == "Naturale|Lineare|Morbida|Scattante|Generale"
+    assert second[8] == "Naturale|Lineare|Morbida|Scattante|Predefinita"
+    assert second[9] == "Naturale|Lineare|Morbida|Scattante|Predefinita"
+}
+
+test "theme editor options reflect changed documents and reject invalid input" {
+    let original = r#"{"name":"X","version":1,"home":{"material":"metal","effect":"helix"},"floating":{"material":"metal","effect":"helix"}}"#
+    let before = std.bytes.Bytes.new()
+    editor_options(r#"{"material":"metal","effect":"helix"}"#,false,mut before)?
+    let first = std.text.from_utf8_lossy(before).split("\0")
+    let changed = std.bytes.Bytes.new()
+    editor_change(original,false,3,1,"",mut changed)?
+    let columns = std.text.from_utf8_lossy(changed).split("\0")
+    assert columns[1].contains("\"material\":\"pixel\"") && columns[1].contains("\"effect\":\"matrix\"")
+    let after = std.bytes.Bytes.new()
+    editor_options(columns[1],false,mut after)?
+    let second = std.text.from_utf8_lossy(after).split("\0")
+    assert second[1] == "Pioggia|Cerchi|Orbita|Mercurio|Prisma|Matrice|Nessuno|Magnete|Elica|Aurora|Bolle|Cometa|Scintille"
+    let repeat = std.bytes.Bytes.new()
+    editor_options(r#"{"material":"metal","effect":"helix"}"#,false,mut repeat)?
+    assert std.text.from_utf8_lossy(repeat).split("\0")[1] == first[1]
+    let toggled = std.bytes.Bytes.new()
+    editor_change(original,false,7,0,"",mut toggled)?
+    let edited = std.text.from_utf8_lossy(toggled).split("\0")
+    assert edited[1].contains("\"backdrop\":false")
+    let options = std.bytes.Bytes.new()
+    editor_options(edited[1],false,mut options)?
+    assert std.text.from_utf8_lossy(options).split("\0")[3] == "Disattivato"
+    let invalid = std.bytes.Bytes.new()
+    let rejected = try {
+        editor_options(r#"{"material":"metal","effect":"bogus"}"#,false,mut invalid)?
+        false
+    } catch { std.Malformed { .. } => true }
+    assert rejected && invalid.is_empty()
 }
 
 test "theme edits resolve menu offsets, linked variants and custom backdrop defaults" {
