@@ -11,7 +11,7 @@ cd experiments/asr
 blood test --engine vm
 ```
 
-All 17 VM tests passed without model files or ONNX Runtime. For native inference, follow the [preparation instructions](../../README.md#build-from-source) to populate `app/src/main/assets/{tiny,parakeet}`. Install the Linux CPU build of ONNX Runtime separately (tested with 1.32.0, C API 17). Set `LD_LIBRARY_PATH` to the directory containing **`libonnxruntime.so`**, using an unversioned symlink if necessary. Set `BLOOD_CC` to override the host compiler. From `experiments/asr`:
+All 19 VM tests passed without model files or ONNX Runtime. For native inference, follow the [preparation instructions](../../README.md#build-from-source) to populate `app/src/main/assets/{tiny,parakeet}`. Install the Linux CPU build of ONNX Runtime separately (tested with 1.32.0, C API 17). Set `LD_LIBRARY_PATH` to the directory containing **`libonnxruntime.so`**, using an unversioned symlink if necessary. Set `BLOOD_CC` to override the host compiler. From `experiments/asr`:
 
 ```sh
 LD_LIBRARY_PATH=/path/to/onnxruntime/lib blood run --dev blood_asr.main -- ../..
