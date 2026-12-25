@@ -87,7 +87,7 @@ fn quoted(raw: str, mut a: Archive) -> str fails { std.Malformed } {
         if c == '"' {
             text.push_str(raw[start..a.pos])
             a.pos += 1
-            return std.text.from_utf8_lossy(text)
+            return std.bytes.Bytes.into_str_lossy(move text)
         }
         if c == '\\' {
             text.push_str(raw[start..a.pos])
@@ -186,4 +186,40 @@ test "journal round trips line breaks, escapes and surrogate pairs" {
     let loaded = read_notes(bytes.to_str()?)?
     assert loaded[0].text == "💧 \"ciao\"\nè"
     assert loaded[0].date == 1709164800000
+}
+
+test "archive preserves quoted escapes, malformed errors and the 50-entry limit" {
+    let raw = r#"[{"text":"","date":0,"model":"tiny"},{"text":"riga\n\"è\"\u0000","date":1,"model":"pt"}]"#
+    let rows = read_notes(raw)?
+    assert rows.len() == 2
+    assert rows[0].text.is_empty() && rows[0].date == 0 && rows[0].model == "tiny"
+    assert rows[1].text == "riga\n\"è\"\0" && rows[1].date == 1 && rows[1].model == "pt"
+
+    let malformed: [str; 3] = [
+        r#"[{"text":"\q","date":0,"model":"m"}]"#,
+        r#"[{"text":"\ud83d","date":0,"model":"m"}]"#,
+        r#"[{"text":"a","text":"b","date":0,"model":"m"}]"#
+    ]
+    for bad in malformed {
+        let refused = try { let _ = read_notes(bad)?; false } catch {
+            std.Malformed { .. } => true
+        }
+        assert refused
+    }
+
+    let notes: Vec<Note> = []
+    for i in 0..50 {
+        notes.push(Note { text:"Voce ${i} \"$i\"\nè", date:i.to_i64(), model:"tiny" })
+    }
+    let packed = std.bytes.Bytes.with_capacity(4096)
+    save_archive(notes,mut packed)
+    let loaded = read_notes(packed.to_str()?)?
+    assert loaded.len() == 50 && loaded[0].text == "Voce 0 \"0\"\nè" && loaded[49].date == 49
+    notes.push(Note { text:"51", date:50, model:"tiny" })
+    let over = std.bytes.Bytes.with_capacity(4608)
+    save_archive(notes,mut over)
+    let refused = try { let _ = read_notes(over.to_str()?)?; false } catch {
+        std.Malformed { .. } => true
+    }
+    assert refused
 }

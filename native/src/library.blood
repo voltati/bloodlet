@@ -45,31 +45,46 @@ fn note_columns(notes: Vec<Note>, mut bytes: std.bytes.Bytes) {
     }
 }
 
+// Consume an owned phrase for a new note so clean text is retained without cloning.
+priv fn sanitize_owned(move value: str) -> str {
+    if std.text.find_byte_in(value,0,value.len(),0) == value.len() { return value }
+    value.replace("\0","�")
+}
+
+// Consume owned rows so retained notes move into the updated list without cloning.
 fn update_notes(op: i32, index: i32, date: i64, model: i32,
-                phrase: str, notes: Vec<Note>, mut bytes: std.bytes.Bytes) {
-    let next: Vec<Note> = []
+                move phrase: str, move notes: Vec<Note>, mut bytes: std.bytes.Bytes) {
+    if op == 0 {
+        bytes.push_byte(0)
+        note_columns(notes,mut bytes)
+        return
+    }
+    let next = Vec.with_capacity<Note>(std.num.min(notes.len()+1,50))
     if op == 1 && !phrase.is_empty() {
         let note = Note {
-            text:sanitize_text(phrase),
+            text:sanitize_owned(move phrase),
             date,
             model:model_name(model)
         }
         next.push(move note)
     }
     if op != 3 {
-        for i in 0..notes.len() {
-            if op == 2 && i.to_i32() == index { continue }
+        let i: u64 = 0
+        for note in move notes {
+            let skip = op == 2 && i.to_i32() == index
+            i += 1
+            if skip { continue }
             if next.len() == 50 { break }
-            next.push(notes[i].clone())
+            next.push(move note)
         }
     }
-    if op != 0 { save_archive(next,mut bytes) }
+    save_archive(next,mut bytes)
     bytes.push_byte(0)
     note_columns(next,mut bytes)
 }
 
 fn history(op: i32, index: i32, date: i64, model: i32,
-           records: str, phrase: str, mut bytes: std.bytes.Bytes) -> bool {
+           records: str, move phrase: str, mut bytes: std.bytes.Bytes) -> bool {
     if op == 3 {
         bytes.push_str("[]")
         bytes.push_byte(0)
@@ -80,7 +95,7 @@ fn history(op: i32, index: i32, date: i64, model: i32,
     }
     if op == 2 && (index < 0 || index.to_u64() >= rows.len()) { return false }
     if op == 1 && (phrase.is_empty() || date < 0) { return false }
-    update_notes(op,index,date,model,phrase,rows,mut bytes)
+    update_notes(op,index,date,model,move phrase,move rows,mut bytes)
     true
 }
 
@@ -262,7 +277,7 @@ fn process_data(op: i32, arg: i32, time: i64, model: i32,
         catalog(a,b,mut bytes)
     } else if op == 12 {
         toggle_package(a,b,arg,mut bytes)
-    } else if !history(op,arg,time,model,a,b,mut bytes) {
+    } else if !history(op,arg,time,model,a,move b,mut bytes) {
         return -1
     }
     if bytes.len() > out.len() { return -bytes.len().to_i32() }
@@ -283,4 +298,36 @@ test "legacy journal, accents and leap day" {
     assert notes.len() == 1 && notes[0].text == "L’acqua"
     assert searchable("È già qui") == "e gia qui"
     assert note_date(1709164800000,3600000) == "29 feb · 01:00"
+}
+
+test "history insert and delete retain exact columns and untouched errors" {
+    let out = Vec.filled<u8>(4096,0)
+    let empty: Vec<u8> = []
+    let first = std.bytes.of_str("Voce lunga con \"virgolette\", è e\nriga")
+    let n = data(1,0,1000,0,std.bytes.of_str("[]"),first,mut out)
+    assert n > 0
+    let inserted = std.text.from_utf8_slice(out[0..n.to_u64()])?.split("\0")
+    assert inserted.len() == 5
+    assert inserted[0] == "[{\"text\":\"Voce lunga con \\\"virgolette\\\", è e\\nriga\",\"date\":1000,\"model\":\"Parakeet v3\"}]"
+    assert inserted[1] == "Voce lunga con \"virgolette\", è e\nriga" && inserted[4].is_empty()
+    assert inserted[2] == "Parakeet v3" && inserted[3] == "1000"
+
+    let saved = std.bytes.of_str(inserted[0])
+    let untouched = Vec.filled<u8>(64,0xAA)
+    assert data(2,1,0,0,saved,empty,mut untouched) == -1
+    assert data(2,-1,0,0,saved,empty,mut untouched) == -1
+    assert data(1,0,1000,0,saved,empty,mut untouched) == -1
+    assert data(1,0,-1,0,saved,std.bytes.of_str("x"),mut untouched) == -1
+    assert untouched[0] == 0xAA
+    let cleared = data(3,0,0,0,std.bytes.of_str("["),empty,mut out)
+    assert cleared > 0 && std.text.from_utf8_slice(out[0..cleared.to_u64()])? == "[]\0"
+
+    let n2 = data(1,0,2000,1,saved,std.bytes.of_str("Seconda"),mut out)
+    let two = std.text.from_utf8_slice(out[0..n2.to_u64()])?.split("\0")
+    assert two[1] == "Seconda" && two[2] == "Whisper Tiny"
+    assert two[4] == "Voce lunga con \"virgolette\", è e\nriga" && two[5] == "Parakeet v3"
+    let n3 = data(2,0,0,0,std.bytes.of_str(two[0]),empty,mut out)
+    let reduced = std.text.from_utf8_slice(out[0..n3.to_u64()])?.split("\0")
+    assert reduced.len() == 5 && reduced[1] == "Voce lunga con \"virgolette\", è e\nriga"
+    assert reduced[2] == "Parakeet v3" && reduced[3] == "1000" && reduced[4].is_empty()
 }
