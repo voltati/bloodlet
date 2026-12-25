@@ -74,22 +74,23 @@ fn catalog(raw: str, own_id: str, mut bytes: std.bytes.Bytes) {
     }
 }
 
-fn selection_set(raw: Vec<view str>) -> std.Set<str> {
-    let selected = std.Set.new<str>()
-    for i in 1..raw.len() {
-        if raw[i].is_empty() { continue }
-        let _ = selected.insert(raw[i].to_owned())
-    }
-    selected
-}
-
 // Search indexed keys. Return only the visible rows with their selection
 // state so the UI can always refer to the displayed order by row number.
+@inline(always)
 fn search_apps(raw: str, term: str, mut bytes: std.bytes.Bytes) {
     let request = term.split_views("\0")
-    let chosen = selection_set(request)
-    let has_chosen = !chosen.is_empty()
     let query = searchable(request[0])
+    let chosen = std.Set.new<view str>()
+    let first = true
+    for item in move request {
+        if first {
+            first = false
+            continue
+        }
+        if item.is_empty() { continue }
+        let _ = chosen.insert(move item)
+    }
+    let has_chosen = !chosen.is_empty()
     let fields = raw.split_views("\0")
     let count = fields.len()/4
     if query.is_empty() {
@@ -108,19 +109,25 @@ fn search_apps(raw: str, term: str, mut bytes: std.bytes.Bytes) {
     }
     let multi = std.text.find_byte_in(query,0,query.len(),' ') < query.len()
     let terms: Vec<view str> = if multi { query.split_views(" ") } else { [] }
-    let scores = Vec.with_capacity<u64>(count)
+    // Stable per-score matches packed as (score, row) in one count-bounded array:
+    // one scoring pass, then emit each present score bucket in encounter order.
+    let matches = Vec.with_capacity<u64>(count)
     let buckets: u32 = 0
     for i in 0..count {
         let title = fields[4*i+2]
         let id = fields[4*i+3]
         let score = relevance(title,id,query,terms)
-        scores.push(score)
-        if score < 5 { buckets = buckets | (1u32 << score.to_u32()) }
+        if score < 5 {
+            matches.push((score << 56) | i)
+            buckets = buckets | (1u32 << score.to_u32())
+        }
     }
+    let mask: u64 = (1u64 << 56) - 1
     for score in 0..5 {
         if (buckets & (1u32 << score.to_u32())) == 0 { continue }
-        for i in 0..count {
-            if scores[i] != score { continue }
+        for entry in matches {
+            if (entry >> 56) != score { continue }
+            let i = entry & mask
             let package = fields[4*i+1]
             bytes.push_str(package)
             bytes.push_byte(0)
@@ -157,4 +164,24 @@ test "launcher aliases and identical labels remain unambiguous" {
     let values = out.to_str()?.split("\0")
     assert values[0] == "a.app" && values[1] == "Mail · a.app"
     assert values[2] == "0" && values[5] == "1"
+}
+
+test "search keeps stable score bucket order and selection state" {
+    let raw_b = std.bytes.Bytes.with_capacity(768)
+    raw_b.push_str("Beta Exact\0p.0\0alpha beta\0p.0\0")
+    raw_b.push_str("Second Exact\0p.1\0alpha beta\0p.1\0")
+    raw_b.push_str("Prefix B\0p.2\0alpha beta b\0p.2\0")
+    raw_b.push_str("Prefix A\0p.3\0alpha beta a\0p.3\0")
+    raw_b.push_str("Contain B\0p.4\0x alpha beta b\0p.4\0")
+    raw_b.push_str("Contain A\0p.5\0x alpha beta a\0p.5\0")
+    raw_b.push_str("Pkg B\0p.6\0gamma\0x alpha beta b\0")
+    raw_b.push_str("Pkg A\0p.7\0gamma\0x alpha beta a\0")
+    raw_b.push_str("Terms B\0p.8\0beta alpha b\0p.8\0")
+    raw_b.push_str("Terms A\0p.9\0beta alpha a\0p.9\0")
+    raw_b.push_str("Miss\0p.10\0gamma\0delta\0")
+    let raw = raw_b.to_str()?
+    let out = std.bytes.Bytes.new()
+    search_apps(raw,"alpha beta\0p.3\0p.10",mut out)
+    let expected = "p.0\0Beta Exact\00\0p.1\0Second Exact\00\0p.2\0Prefix B\00\0p.3\0Prefix A\01\0p.4\0Contain B\00\0p.5\0Contain A\00\0p.6\0Pkg B\00\0p.7\0Pkg A\00\0p.8\0Terms B\00\0p.9\0Terms A\00\0"
+    assert out.to_str()? == expected
 }
