@@ -1,6 +1,6 @@
 namespace goccia_audio
 
-const APP_VERSION: str = "Bloodlet 1.0.1 · Blood"
+const APP_VERSION: str = "Bloodlet 1.0.2 · Blood"
 
 fn page_title(page: f32) -> str {
     match page.to_i32() {

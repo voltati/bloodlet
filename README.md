@@ -27,7 +27,7 @@ Bloodlet transcribes speech on your phone. The APK includes two speech models, s
 
 ## Install
 
-1. Download [Bloodlet v1.0.1 for ARM64](https://github.com/voltati/bloodlet/releases/download/v1.0.1/Bloodlet-v1.0.1-arm64.apk) on a device running **Android 9 or later**. This release APK is about **770 MiB** with both models included. Local builds can differ in size. [Checksums](https://github.com/voltati/bloodlet/releases/download/v1.0.1/SHA256SUMS)
+1. Download [Bloodlet v1.0.2 for ARM64](https://github.com/voltati/bloodlet/releases/download/v1.0.2/Bloodlet-v1.0.2-arm64.apk) on a device running **Android 9 or later**. This release APK is about **770 MiB** with both models included. Local builds can differ in size. [Checksums](https://github.com/voltati/bloodlet/releases/download/v1.0.2/SHA256SUMS)
 2. Open the APK and allow installation from that source if Android asks. Open Bloodlet and grant microphone access.
 3. Hold the drop, speak, then release to transcribe. Swipe up until the trash icon appears and release to cancel. A dictation can last up to two minutes.
 
