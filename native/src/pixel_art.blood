@@ -222,7 +222,8 @@ fn pixel_segment(mut out: [f32], start: u64, pass: u64,
     point_at(mut out,k+2,u,v)
 }
 
-fn pixel_lens(mut out: [f32], index: u64, x: f32, y: f32, h: f32, lift: f32) {
+fn pixel_lens(mut out: [f32], index: u64, x: f32, y: f32, h: f32, lift: f32,
+              effect: i32) {
     let k = POINTS_START+index*4
     let foot = y+0.84*lift+0.12*h
     pixel_segment(mut out,k,0,x-0.20*h,foot,x+0.30*h,foot)
@@ -233,8 +234,11 @@ fn pixel_lens(mut out: [f32], index: u64, x: f32, y: f32, h: f32, lift: f32) {
     pixel_segment(mut out,k,4,x-0.87*h,y-0.74*h,x-0.87*h,y+0.73*h)
     pixel_segment(mut out,k,5,x-0.68*h,y-0.13*h,x+0.39*h,y-0.58*h)
     pixel_segment(mut out,k,6,x-0.61*h,y+0.49*h,x+0.63*h,y+0.49*h)
+    // Match pixel_finish: effects 4 and 0 never reference the later passes.
+    if effect == 4 { return }
     pixel_segment(mut out,k,7,x-0.61*h,y+0.28*h,x+0.63*h,y+0.28*h)
     pixel_segment(mut out,k,8,x-0.73*h,y-0.75*h,x-0.26*h,y-0.75*h)
+    if effect == 0 { return }
     pixel_segment(mut out,k,9,x-0.71*h,y+1.05*h,x+0.46*h,y+1.05*h)
 }
 
@@ -388,12 +392,12 @@ fn pixel_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
             tiles[k+3] = light
             tiles[k+4] = rgb.to_f32()
             if born >= 1.0 {
-                pixel_lens(mut out,fixed,u,v,h,lift)
+                pixel_lens(mut out,fixed,u,v,h,lift,f.effect)
                 fixed += 1
             } else {
                 growing += 1
                 growth += born
-                pixel_lens(mut out,160-growing,u,v,h,lift)
+                pixel_lens(mut out,160-growing,u,v,h,lift,f.effect)
             }
         }
     }
@@ -415,10 +419,13 @@ fn pixel_art(mut out: [f32], f: Frame, r: f32, samples: [f32]) {
     pixel_finish(mut out,160-growing,growing,small,f.effect)
     // Keep room for the editor's optional non-Pixel waveform batches.
     if f.cancel >= 1.0 || (f.effect != 5 && f.effect != 11 && f.effect != 12) { return }
-    for i in 0..(fixed+growing) {
+    let drawn = fixed+growing
+    let halos = (drawn+2)/3
+    for q in 0..halos {
+        let i = q*3
         let k = i*5
         let light = tiles[k+3]
-        if light < 0.39 || i%3 != 0 { continue }
+        if light < 0.39 { continue }
         let x = tiles[k]
         let y = tiles[k+1]
         let clearance = r-std.num.max(std.f32.abs(x),std.f32.abs(y))
