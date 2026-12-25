@@ -160,6 +160,7 @@ fn sort_faces(mut order: [u64], mut depths: [f32], m: u64) {
 
 fn face_color(points: [f32], a: u64, b: u64, c: u64, light: Ray, rgb: i32,
               ambient: f32, gloss: f32) -> i32 {
+    if gloss == 0.0 && ambient == 1.0 { return rgb }
     let ux = points[b]-points[a]
     let uy = points[b+1]-points[a+1]
     let uz = points[b+2]-points[a+2]
@@ -171,11 +172,16 @@ fn face_color(points: [f32], a: u64, b: u64, c: u64, light: Ray, rgb: i32,
     let z = ux*vy-uy*vx
     if x*x+y*y+z*z < 0.0000001 { return rgb }
     let n = if z < 0.0 { normalize_ray(-x,-y,-z) } else { normalize_ray(x,y,z) }
-    let diffuse = unit(light.x*n.x+light.y*n.y+light.z*n.z)
+    let base = if ambient == 1.0 {
+        rgb
+    } else {
+        let diffuse = unit(light.x*n.x+light.y*n.y+light.z*n.z)
+        blend(0,rgb,ambient+(1.0-ambient)*diffuse)
+    }
+    if gloss == 0.0 { return base }
     let r = reflected(n)
     let spot = unit(light.x*r.x+light.y*r.y+light.z*r.z)
     let highlight = sq(sq(sq(sq(spot))))+0.28*sq(sq(1.0-n.z))
-    let base = blend(0,rgb,ambient+(1.0-ambient)*diffuse)
     blend(base,WHITE,gloss*highlight)
 }
 
@@ -218,11 +224,15 @@ fn project_model(code: [f32], mut cursor: MotionCursor, ctx: LayerContext,
     }
     sort_faces(mut order,mut depths,m)
     out[start] = m.to_f32()
+    let ambient = unit(params[6])
+    let gloss = unit(params[7])
     let w = start+1
     for i in 0..m {
         let p = order[i]
-        let color = face_color(points,code[p].to_u64(),code[p+1].to_u64(),code[p+2].to_u64(),
-                               light,code[p+3].to_i32(),unit(params[6]),unit(params[7]))
+        let a = code[p].to_u64()
+        let b = code[p+1].to_u64()
+        let c = code[p+2].to_u64()
+        let color = face_color(points,a,b,c,light,code[p+3].to_i32(),ambient,gloss)
         out[w] = color.to_f32()
         w += 1
         for j in 0..3 {
@@ -244,4 +254,75 @@ test "3D mesh uses voice, perspective, depth and face colors" {
     assert render_theme(code,mut b) == 154
     assert b[139] == 2.0 && b[140] == 255.0 && b[147] == 16711680.0
     assert b[152] == 30.0 && b[153] == 8.0
+}
+
+priv fn ref_face_color(points: [f32], a: u64, b: u64, c: u64, light: Ray, rgb: i32,
+                       ambient: f32, gloss: f32) -> i32 {
+    let ux = points[b]-points[a]
+    let uy = points[b+1]-points[a+1]
+    let uz = points[b+2]-points[a+2]
+    let vx = points[c]-points[a]
+    let vy = points[c+1]-points[a+1]
+    let vz = points[c+2]-points[a+2]
+    let x = uy*vz-uz*vy
+    let y = uz*vx-ux*vz
+    let z = ux*vy-uy*vx
+    if x*x+y*y+z*z < 0.0000001 { return rgb }
+    let n = if z < 0.0 { normalize_ray(-x,-y,-z) } else { normalize_ray(x,y,z) }
+    let diffuse = unit(light.x*n.x+light.y*n.y+light.z*n.z)
+    let r = reflected(n)
+    let spot = unit(light.x*r.x+light.y*r.y+light.z*r.z)
+    let highlight = sq(sq(sq(sq(spot))))+0.28*sq(sq(1.0-n.z))
+    let base = blend(0,rgb,ambient+(1.0-ambient)*diffuse)
+    blend(base,WHITE,gloss*highlight)
+}
+
+priv fn face_matches_reference(points: [f32], light: Ray, rgb: i32,
+                               ambient: f32, gloss: f32) -> bool {
+    face_color(points,0,3,6,light,rgb,ambient,gloss)
+        == ref_face_color(points,0,3,6,light,rgb,ambient,gloss)
+}
+
+test "3D model face lighting matches reference across gloss and ambient cases" {
+    let flat: [f32; 12] = [0.0,0.0,0.0, 10.0,0.0,0.0, 0.0,10.0,0.0, 1.0,1.0,1.0]
+    let tilted: [f32; 12] = [0.0,0.0,0.0, 8.0,2.0,3.0, -1.0,7.0,5.0, 0.0,0.0,0.0]
+    let reversed: [f32; 12] = [0.0,0.0,0.0, -3.0,1.0,4.0, 2.0,-5.0,6.0, 0.0,0.0,0.0]
+    let degenerate: [f32; 12] = [0.0,0.0,0.0, 1.0,1.0,1.0, 2.0,2.0,2.0, 0.0,0.0,0.0]
+    let lights: [Ray; 3] = [
+        Ray { x:0.0,y:0.0,z:1.0 },
+        Ray { x:-0.45,y:-0.72,z:0.65 },
+        Ray { x:0.3,y:0.5,z:-0.8 }
+    ]
+    let rgbs: [i32; 5] = [0x000000,0xff0000,0x00ff00,0xffffff,0x123456]
+    let ambients: [f32; 4] = [1.0,0.0,0.53,0.4]
+    let glosses: [f32; 4] = [0.0,0.0,0.61,1.0]
+    for light in lights {
+        for rgb in rgbs {
+            for ai in 0..4 {
+                for gi in 0..4 {
+                    let a = ambients[ai]
+                    let g = glosses[gi]
+                    assert face_matches_reference(flat,light,rgb,a,g)
+                    assert face_matches_reference(tilted,light,rgb,a,g)
+                    assert face_matches_reference(reversed,light,rgb,a,g)
+                    assert face_matches_reference(degenerate,light,rgb,a,g)
+                }
+            }
+        }
+    }
+}
+
+test "3D mesh model clamps ambient and gloss once per model identically" {
+    let clamped = r##"{"material":"custom","effect":"none","layers":[{"shape":"mesh","model":{"camera":100,"gloss":-0.4,"ambient":1.7,"vertices":[[0,0,0],[10,0,0],[0,10,0]],"faces":[[0,1,2,"#ff0000"]]}}]}"##
+    let exact = r##"{"material":"custom","effect":"none","layers":[{"shape":"mesh","model":{"camera":100,"gloss":0,"ambient":1,"vertices":[[0,0,0],[10,0,0],[0,10,0]],"faces":[[0,1,2,"#ff0000"]]}}]}"##
+    let ca = compile_skin(theme_table(clamped)?,0)?
+    let ce = compile_skin(theme_table(exact)?,0)?
+    let oa: [f32; 180] = [0.0; 180]
+    let oe: [f32; 180] = [0.0; 180]
+    let ea = render_theme(ca,mut oa)
+    let ee = render_theme(ce,mut oe)
+    assert ea == ee && ea > 0
+    for i in 0..ea.to_u64() {
+        assert oa[i] == oe[i]
+    }
 }
