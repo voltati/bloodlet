@@ -67,10 +67,14 @@ fn glass_surface(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32
             let p = glass_point(f,g,d,a,r)
             // Separate the reflected and refracted rays in opposite
             // directions. A syllable travels from the throat to the rim.
-            let delay = 0.17+0.16*std.f32.sin(2.0*a-3.0*d)+0.26*d
-            let echo = if g.live > 0.0 { g.live*echo_at(samples,delay) } else { 0.0 }
+            let echo = if g.live > 0.0 {
+                let delay = 0.17+0.16*std.f32.sin(2.0*a-3.0*d)+0.26*d
+                g.live*echo_at(samples,delay)
+            } else { 0.0 }
             let wave = std.f32.sin(2.0*a+g.hand*5.2*d-4.0*f.time+1.85*g.voice+2.4*echo)
-            let sweep = mix(wave,std.f32.cos(a-7.0*f.time),f.decode)
+            let sweep = if f.decode != 0.0 {
+                mix(wave,std.f32.cos(a-7.0*f.time),f.decode)
+            } else { wave }
             let slip = (0.036+0.041*f.open+0.041*echo)*sweep*unit(1.14-d)
             let dx = p.y*slip
             let dy = -p.x*slip
@@ -91,24 +95,30 @@ fn glass_facets(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32]
     let count: u64 = if f.mini { 13 } else { 21 }
     for i in 0..count {
         let a = 2.0*std.f32.PI*i.to_f32()/count.to_f32()
-        let wave = 0.5+0.5*std.f32.sin(5.0*a+3.0*f.time+0.9*std.f32.cos(3.0*a))
-        let echo = g.live*echo_at(samples,0.47+0.46*std.f32.cos(3.0*a))
+        let c3 = std.f32.cos(3.0*a)
+        let wave = 0.5+0.5*std.f32.sin(5.0*a+3.0*f.time+0.9*c3)
+        let echo = if g.live != 0.0 { g.live*echo_at(samples,0.47+0.46*c3) } else { 0.0 }
         let power = unit(0.57*wave+0.72*echo+0.39*g.voice)
         let tip = 0.745+0.075*f.open+0.165*power
         let angle = a+0.5*f.time+0.38*f.open+0.07*wave
         let alpha = f.open*(0.42+0.58*power)*(1.0-f.cancel)
         let cold = blend(0x74f7ff,0xff93df,0.5+0.5*std.f32.sin(3.0*a+f.time))
-        for side in 0..2 {
-            let k = GLASS_EDGE+48*i+24*side
-            let width = if side == 0 { -0.07-0.09*wave } else { 0.08+0.04*power }
-            for j in 0..6 {
-                let t = j.to_f32()/5.0
-                let d = r*mix(0.61,tip,t)
-                let u = angle+t*(0.25+0.22*power)+0.05*t*t
+        for j in 0..6 {
+            let t = j.to_f32()/5.0
+            let d = r*mix(0.61,tip,t)
+            let u = angle+t*(0.25+0.22*power)+0.05*t*t
+            let cu = std.f32.cos(u)
+            let su = std.f32.sin(u)
+            for side in 0..2 {
+                let k = GLASS_EDGE+48*i+24*side
+                let width = if side == 0 { -0.07-0.09*wave } else { 0.08+0.04*power }
                 let v = u+width*(1.0-t)
-                point_at(mut out,k+2*j,d*std.f32.cos(u),d*std.f32.sin(u))
+                point_at(mut out,k+2*j,d*cu,d*su)
                 point_at(mut out,k+22-2*j,d*std.f32.cos(v),d*std.f32.sin(v))
             }
+        }
+        for side in 0..2 {
+            let k = GLASS_EDGE+48*i+24*side
             let rgb = if side == 0 { blend(cold,f.color,0.3) } else { blend(f.color,WHITE,0.54) }
             emit(mut out,22,k.to_f32(),24.0,0.0,0.0,0.0,rgb,alpha*0.63,0.0)
             if side == 0 {
@@ -130,7 +140,9 @@ fn glass_veil(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32]) 
         for j in 0..26 {
             let t = j.to_f32()/25.0
             let u = a+2.28*t
-            let echo = g.live*echo_at(samples,0.46+0.44*std.f32.cos(2.0*u))
+            let echo = if g.live != 0.0 {
+                g.live*echo_at(samples,0.46+0.44*std.f32.cos(2.0*u))
+            } else { 0.0 }
             let fold = std.f32.sin(4.0*u+7.0*f.time+t)
             let d = 0.622+0.119*f.open+0.10*fold+0.079*echo
             let width = (0.071+0.044*echo+0.039*g.voice)*std.f32.sin(std.f32.PI*t)
@@ -171,7 +183,7 @@ fn glass_fire(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32]) 
         let a = j*2.399963+g.hand*0.5*f.time+0.15*std.f32.cos(j+2.0*f.time)
         let pulse = sq(0.5+0.5*std.f32.cos(3.0*a-6.0*f.time+j))
         let age = 0.92*j/count.to_f32()
-        let echo = g.live*echo_at(samples,age)
+        let echo = if g.live != 0.0 { g.live*echo_at(samples,age) } else { 0.0 }
         let power = unit(pulse*(0.4+0.34*f.open)+0.84*echo+0.36*g.voice+0.2*f.decode)
         if power < 0.04 { continue }
         let d = glass_rim(a,f.effect == 9)-0.025-0.11*(1.0-pulse)
@@ -191,7 +203,7 @@ fn glass_pearls(mut out: [f32], f: Frame, g: GlassMotion, r: f32, samples: [f32]
         let age = j*0.618034+f.time*(7.0+2.0*(i%5).to_f32())/(12.0*std.f32.PI)
         let life = age-std.f32.floor(age)
         let fade = std.f32.sin(std.f32.PI*life)
-        let echo = g.live*echo_at(samples,0.94*life)
+        let echo = if g.live != 0.0 { g.live*echo_at(samples,0.94*life) } else { 0.0 }
         let a = j*2.399963+0.57*life+0.22*std.f32.sin(2.0*f.time+j)+0.38*f.open
         let size = (0.035+0.015*(i%4).to_f32()+0.038*echo+0.025*g.voice)*fade
         let d = r*std.num.min(1.0-size,0.35+0.58*life+0.16*f.open+0.105*echo)
