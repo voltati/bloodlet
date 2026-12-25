@@ -68,6 +68,13 @@ fn channel(a: i32, b: i32, t: f32, weight: i32) -> i32 {
 }
 
 fn blend(a: i32, b: i32, t: f32) -> i32 {
+    // Exact endpoints for in-range RGB24 skip the per-channel mix and round.
+    // Out-of-range values keep the masking/recombination path below.
+    if t <= 0.0 {
+        if a >= 0 && a <= 0xffffff { return a }
+    } else if t >= 1.0 {
+        if b >= 0 && b <= 0xffffff { return b }
+    }
     let f = unit(t)
     channel(a,b,f,65536) + channel(a,b,f,256) + channel(a,b,f,1)
 }
