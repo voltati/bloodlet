@@ -238,8 +238,11 @@ fn transition(mut s: [f32]) {
     s[RELEASE_AGE] += dt
     if s[RELEASE_AGE] >= s[RELEASE_MS] { s[RELEASE_ACTIVE] = 0.0 }
     let active = s[STAGE] == LISTENING
-    let fade = if active { dt/setting(s,LISTEN_IN,120.0) } else { -dt/setting(s,LISTEN_OUT,180.0) }
-    s[LISTEN_MIX] = unit(s[LISTEN_MIX]+fade)
+    let listen_before = s[LISTEN_MIX]
+    if (active && listen_before != 1.0) || (!active && listen_before != 0.0) {
+        let fade = if active { dt/setting(s,LISTEN_IN,120.0) } else { -dt/setting(s,LISTEN_OUT,180.0) }
+        s[LISTEN_MIX] = unit(listen_before+fade)
+    }
     let rate = mix(setting(s,IDLE_RATE,1.0),setting(s,LIVE_RATE,1.0),smooth(s[LISTEN_MIX]))
     let step = s[DT]*s[MOVING]*setting(s,TEMPO,1.0)*rate
     s[STAGE_CLOCK] += step
@@ -248,7 +251,10 @@ fn transition(mut s: [f32]) {
     s[LAYER_CLOCK] += step
     if s[PLAYHEAD] >= 60000.0 { s[PLAYHEAD] -= 60000.0 }
     let closing = s[STAGE] == IDLE
-    let progress = morph(s,closing,s[MORPH_AGE])
+    let morph_duration = if closing { s[CLOSE_MS] } else { s[OPEN_MS] }
+    let progress: f32 = if morph_duration > 0.0 {
+        if s[MORPH_AGE] >= morph_duration { 1.0 } else { morph(s,closing,s[MORPH_AGE]) }
+    } else if s[MORPH_AGE] >= 450.0 { 1.0 } else { morph(s,closing,s[MORPH_AGE]) }
     let goal: f32 = if closing { 0.0 } else { 1.0 }
     s[OPEN] = mix(s[MORPH_START],goal,progress)
     s[COLLAPSED] = if closing && s[OPEN] == 0.0 { 1.0 } else { 0.0 }
@@ -256,10 +262,11 @@ fn transition(mut s: [f32]) {
     if s[REVEAL] == 1.0 || s[COLLAPSED] == 1.0 { s[REVEAL_AGE] += dt }
     let appearing = s[REVEAL] == 1.0
     let duration = if appearing { setting(s,SHOW_MS,395.0) } else { setting(s,HIDE_MS,265.0) }
-    let u = unit(s[REVEAL_AGE]/duration)
-    let show = phase_ease(s,if appearing { 120 } else { 122 },u,0.0)
-    if show < 0.0 {
-        show = if appearing { ease(u,0.23,0.46,0.24,1.0) } else { ease(u,0.44,0.0,0.64,1.0) }
+    let show: f32 = if duration > 0.0 && s[REVEAL_AGE] >= duration { 1.0 } else {
+        let u = unit(s[REVEAL_AGE]/duration)
+        let curve = phase_ease(s,if appearing { 120 } else { 122 },u,0.0)
+        if curve >= 0.0 { curve }
+        else if appearing { ease(u,0.23,0.46,0.24,1.0) } else { ease(u,0.44,0.0,0.64,1.0) }
     }
     s[PRESENCE] = mix(s[REVEAL_START],s[REVEAL],show)
     let target = surface_color(s).to_f32()
@@ -269,15 +276,30 @@ fn transition(mut s: [f32]) {
         s[COLOR_AGE] = 0.0
     }
     s[COLOR_AGE] += dt
-    let rgb = blend(s[COLOR_FROM].to_i32(),target.to_i32(),smooth(s[COLOR_AGE]/260.0))
-    s[TINTED] = rgb.to_f32()
+    if s[COLOR_AGE] < 260.0 {
+        let rgb = blend(s[COLOR_FROM].to_i32(),target.to_i32(),smooth(s[COLOR_AGE]/260.0))
+        s[TINTED] = rgb.to_f32()
+    } else if s[TINTED] != target {
+        // At unit progress blend() returns its target exactly.
+        s[TINTED] = target
+    }
     let press = 1.0-setting(s,PRESS_DEPTH,0.08)*s[PRESSED]*(1.0-s[HOLDING])
     let decode: f32 = if s[STAGE] == DECODING { 1.0 } else { 0.0 }
-    s[PRESS] = mix(press,s[PRESS],std.f32.exp(-dt/setting(s,PRESS_MS,48.0)))
+    // Once a channel reaches its target, the exponential decay is a no-op.
+    if s[PRESS] != press {
+        s[PRESS] = mix(press,s[PRESS],std.f32.exp(-dt/setting(s,PRESS_MS,48.0)))
+    }
     if s[STAGE] == LISTENING { s[HOLD_MIX] = s[HOLDING] }
-    s[FADE] = mix(decode,s[FADE],std.f32.exp(-dt/setting(s,DECODE_MS,65.0)))
-    s[VOICE] = mix(std.f32.sqrt(s[LEVEL]),s[VOICE],std.f32.exp(-dt/setting(s,VOICE_MS,86.0)))
-    s[ALERT] = mix(s[DISCARDING],s[ALERT],std.f32.exp(-dt/setting(s,CANCEL_MS,58.0)))
+    if s[FADE] != decode {
+        s[FADE] = mix(decode,s[FADE],std.f32.exp(-dt/setting(s,DECODE_MS,65.0)))
+    }
+    let voice = std.f32.sqrt(s[LEVEL])
+    if s[VOICE] != voice {
+        s[VOICE] = mix(voice,s[VOICE],std.f32.exp(-dt/setting(s,VOICE_MS,86.0)))
+    }
+    if s[ALERT] != s[DISCARDING] {
+        s[ALERT] = mix(s[DISCARDING],s[ALERT],std.f32.exp(-dt/setting(s,CANCEL_MS,58.0)))
+    }
     advance_meter(mut s)
     let resting = closing && s[OPEN] == 0.0 && std.f32.abs(s[PRESS]-1.0) < 0.001
         && s[PRESENCE] == 1.0 && s[COLOR_AGE] >= 260.0

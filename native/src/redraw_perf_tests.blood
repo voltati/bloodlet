@@ -224,6 +224,82 @@ test "static custom theme preserves mixed effect rendering when open and restart
     assert s[CUSTOM] == CUSTOM_STATIC
 }
 
+test "preview simulation advances phases and settles exact idle channels" {
+    let raw = r##"{"material":"custom","effect":"none","showMs":180,"openMs":220,"closeMs":1600,"hideMs":180,"releaseMs":260,"layers":[{"shape":"ellipse","width":40,"height":40,"color":"#759fff"}]}"##
+    let code = compile_skin(theme_table(raw)?,0)?
+    let out = Vec.filled<f32>(12000,0.0)
+    for mini in 0..2 {
+        let s = Vec.filled<f32>(6900,0.0)
+        assert theme_host(CONFIGURE_SKIN,mut s,mut code) == 0
+        s[MINI] = mini.to_f32()
+        let start: [f32; 1] = [1.0]
+        assert theme_host(START_PREVIEW,mut s,mut start) == 1
+        let begin_at = if mini == 1 { s[SHOW_MS]+500.0 } else { 850.0 }
+        let end = begin_at+s[OPEN_MS]+2200.0
+        let hide = end+s[CLOSE_MS]+950.0
+        let reset = if mini == 1 { hide+s[HIDE_MS]+200.0 } else { hide }
+        let live: [f32; 7] = [900.0,336.0,3.0,begin_at+100.0,120.0,1.0,1.0]
+        assert theme_host(FRAME_PREVIEW,mut s,mut live) == 0 && s[STAGE] == LISTENING
+        assert draw_surface(mut s,mut out) > 0
+        let decode: [f32; 7] = [900.0,336.0,3.0,end+100.0,400.0,1.0,1.0]
+        assert theme_host(FRAME_PREVIEW,mut s,mut decode) == 0 && s[STAGE] == DECODING
+        let ms = end+560.0
+        while ms < hide-10.0 {
+            let frame: [f32; 7] = [900.0,336.0,3.0,ms,ms,1.0,1.0]
+            assert theme_host(FRAME_PREVIEW,mut s,mut frame) == 0
+            if ms > end+560.0 { assert draw_surface(mut s,mut out) > 0 }
+            ms += 32.0
+        }
+        assert s[STAGE] == IDLE && s[OPEN] == 0.0 && s[PRESENCE] == 1.0
+        assert s[COLOR_AGE] >= 260.0 && s[TINTED] == s[ACCENT]
+        assert s[PRESS] == 1.0 && s[VOICE] == 0.0 && s[FADE] == 0.0 && s[ALERT] == 0.0
+        assert s[LISTEN_MIX] == 0.0 && s[REDRAW] == -1.0
+        let before = s[PLAYHEAD]
+        assert draw_surface(mut s,mut out) > 0 && s[PLAYHEAD] > before
+        let restart: [f32; 7] = [900.0,336.0,3.0,reset+100.0,500.0,1.0,1.0]
+        assert theme_host(FRAME_PREVIEW,mut s,mut restart) == 1
+        assert s[109] == 0.0 && s[OPEN] == 0.0 && s[PRESS] == 1.0
+        let again: [f32; 7] = [900.0,336.0,3.0,begin_at+50.0,600.0,1.0,1.0]
+        assert theme_host(FRAME_PREVIEW,mut s,mut again) == 0 && s[STAGE] == LISTENING
+    }
+}
+
+test "settled idle surface updates only channels that are not at target" {
+    let raw = r#"{"material":"glass","effect":"prism","openMs":120,"closeMs":120}"#
+    let out = Vec.filled<f32>(12000,0.0)
+    let (_, s) = setup_skin_surface(raw,false)?
+    settle_idle_frames(mut s,mut out,8,60.0)
+    assert s[OPEN] == 0.0 && s[PRESENCE] == 1.0 && s[COLOR_AGE] >= 260.0
+    assert s[TINTED] == surface_color(s).to_f32()
+    assert s[PRESS] == 1.0 && s[VOICE] == 0.0 && s[FADE] == 0.0 && s[ALERT] == 0.0
+    assert s[LISTEN_MIX] == 0.0
+    let clock = s[PLAYHEAD]
+    settle_idle_frames(mut s,mut out,5,16.0)
+    assert s[PLAYHEAD] > clock
+    assert s[PRESS] == 1.0 && s[VOICE] == 0.0 && s[FADE] == 0.0 && s[ALERT] == 0.0
+    assert s[LISTEN_MIX] == 0.0 && s[TINTED] == surface_color(s).to_f32()
+
+    // Unequal channels must still take the exponential path.
+    s[PRESS] = 0.5
+    s[VOICE] = 0.5
+    s[FADE] = 0.5
+    s[ALERT] = 0.5
+    s[DISCARDING] = 0.25
+    s[LEVEL] = 0.25
+    let dt: f32 = 16.0
+    let press = 1.0-setting(s,PRESS_DEPTH,0.08)*s[PRESSED]*(1.0-s[HOLDING])
+    let voice = std.f32.sqrt(0.25)
+    let expected_press = mix(press,0.5,std.f32.exp(-dt/setting(s,PRESS_MS,48.0)))
+    let expected_voice = mix(voice,0.5,std.f32.exp(-dt/setting(s,VOICE_MS,86.0)))
+    let expected_fade = mix(0.0,0.5,std.f32.exp(-dt/setting(s,DECODE_MS,65.0)))
+    let expected_alert = mix(0.25,0.5,std.f32.exp(-dt/setting(s,CANCEL_MS,58.0)))
+    assert step_frame(mut s,mut out,dt) > 0
+    assert std.f32.abs(s[PRESS]-expected_press) < 1e-5
+    assert std.f32.abs(s[VOICE]-expected_voice) < 1e-5
+    assert std.f32.abs(s[FADE]-expected_fade) < 1e-5
+    assert std.f32.abs(s[ALERT]-expected_alert) < 1e-5
+}
+
 pub fn bench_idle_ruby_frame(mut b: std.perf.Bencher) -> u64 {
     let raw = r#"{"material":"blood","effect":"rain","openMs":300,"closeMs":300}"#
     let s = Vec.filled<f32>(6900, 0.0)
